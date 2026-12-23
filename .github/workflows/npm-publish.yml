@@ -1,0 +1,78 @@
+# Publishes deepseek-deepcode to npm through Trusted Publishing (GitHub OIDC), with build
+# provenance. No npm token is used or stored.
+#
+# One-time setup on npmjs.com (package Settings → Trusted Publisher → GitHub Actions):
+#   Organization or user: ganeshmantravadi19
+#   Repository:           deepseek-deepcode
+#   Workflow filename:    npm-publish.yml
+#   Environment name:     (empty)
+#   Allowed actions:      npm publish
+#
+# Publish: bump the version (scripts/check-version.mjs lists the places), then push a tag
+# matching it (e.g. v0.2.0). A manual run on a branch builds and tests but does not publish.
+#
+# actions/checkout is not used because this repository uses the SHA-256 git object format,
+# where checkout's fetch-by-raw-commit-id fails ("couldn't find remote ref <sha256>").
+# Actions are pinned to exact commits; Dependabot proposes updates.
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download the source of this exact commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o repo.tar.gz "https://github.com/${GITHUB_REPOSITORY}/archive/${GITHUB_SHA}.tar.gz"
+          mkdir repo && tar -xzf repo.tar.gz -C repo --strip-components=1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Check that the versions agree
+        working-directory: repo
+        run: node scripts/check-version.mjs
+      - name: Install, type check and test
+        working-directory: repo
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+      - name: Build and pack
+        working-directory: repo
+        run: |
+          npm run build
+          npm pack --ignore-scripts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: repo/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only this job can publish, and it runs none of the project's own code.
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: package
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - name: Publish with provenance
+        run: npm publish ./package/*.tgz --provenance --ignore-scripts

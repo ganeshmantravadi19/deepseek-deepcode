@@ -1,0 +1,45 @@
+# Type check and tests on every push to main and every pull request.
+#
+# actions/checkout is not used because this repository uses the SHA-256 git object format,
+# where checkout's fetch-by-raw-commit-id fails ("couldn't find remote ref <sha256>").
+# Actions are pinned to exact commits; Dependabot proposes updates.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Download the source of this exact commit
+        shell: bash
+        env:
+          # On a pull request, test its newest commit.
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o repo.tar.gz "https://github.com/${GITHUB_REPOSITORY}/archive/${COMMIT}.tar.gz"
+          mkdir repo && tar -xzf repo.tar.gz -C repo --strip-components=1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Check that the versions agree
+        working-directory: repo
+        run: node scripts/check-version.mjs
+      - name: Install, type check and test
+        working-directory: repo
+        run: |
+          npm ci --ignore-scripts
+          npm run check

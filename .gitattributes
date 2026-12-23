@@ -1,0 +1,2 @@
+# Sample documents must be stored byte for byte.
+tests/fixtures/* binary

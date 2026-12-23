@@ -1,0 +1,899 @@
+<title>deepcode</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="Landing page for deepcode, a terminal coding agent for DeepSeek. An operable demo terminal shows a thinking trace, a task list, a code diff, and an approval prompt you can apply or reject by keypress. Below it: sections on approvals, task memory, the tool catalogue, plugins, and install commands. Cool sea-mist paper, deep petrol ink, a fixed depth rail on the left, and orange-red accents; the terminal demo is dark.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anybody:wdth,wght@75..125,400..900&family=Hanken+Grotesk:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;700&display=swap">
+<style>
+  :root {
+    --paper: #E9EFF1;
+    --surface: #F7F9F8;
+    --ink: #0D2230;
+    --sea: #0C5C63;
+    --signal: #F0502B;
+    --muted: #5A6B75;
+    --ink-08: rgba(13, 34, 48, 0.08);
+    --ink-16: rgba(13, 34, 48, 0.16);
+    --ink-30: rgba(13, 34, 48, 0.3);
+    --panel: #0D2230;
+    --panel-ink: #E9EFF1;
+    --panel-dim: #9FC7CB;
+    --panel-rule: rgba(233, 239, 241, 0.16);
+    --panel-code: #CFE4E6;
+    --add: #8FE3B6;
+    --add-bg: rgba(72, 190, 132, 0.16);
+    --del: #FFA892;
+    --del-bg: rgba(240, 80, 43, 0.2);
+    --warn: #E9B949;
+    --font-display: "Anybody", "Arial Narrow", "Helvetica Neue", sans-serif;
+    --font-body: "Hanken Grotesk", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-code: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    --gutter: clamp(20px, 4vw, 56px);
+    --rail-w: 84px;
+    --measure: 62ch;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 1.0625rem;
+    line-height: 1.62;
+    font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection { background: var(--signal); color: var(--ink); }
+  a { color: var(--sea); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  a:hover { color: var(--ink); }
+  :focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; }
+  code, pre, kbd { font-family: var(--font-code); font-size: 0.86em; }
+  p { margin: 0; }
+  h1, h2, h3 { margin: 0; font-weight: 400; }
+  ul, ol { margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
+
+  .skip {
+    position: absolute; left: -999px; top: 0; background: var(--ink); color: var(--paper);
+    padding: 10px 16px; z-index: 50; font-weight: 600;
+  }
+  .skip:focus { left: 12px; top: 12px; }
+
+  /* ---------- frame: rail offset on desktop ---------- */
+  .wrap { padding-left: max(var(--gutter), env(safe-area-inset-left, 0px)); padding-right: max(var(--gutter), env(safe-area-inset-right, 0px)); position: relative; }
+  @media (min-width: 1080px) {
+    .wrap { padding-left: calc(var(--rail-w) + max(var(--gutter), env(safe-area-inset-left, 0px))); padding-right: max(var(--gutter), env(safe-area-inset-right, 0px)); }
+  }
+  .inner { max-width: 1216px; margin: 0 auto; }
+
+  /* ---------- depth rail ---------- */
+  .rail {
+    display: none;
+    padding-left: env(safe-area-inset-left, 0px);
+    position: fixed; left: 0; top: 0; bottom: 0; width: var(--rail-w);
+    z-index: 5; pointer-events: none;
+    font-family: var(--font-body);
+  }
+  @media (min-width: 1080px) { .rail { display: block; } }
+  .rail-line { position: absolute; left: 34px; top: 8%; bottom: 8%; width: 1px; background: var(--ink-16); }
+  .rail-mark {
+    position: absolute; left: 30px; top: 8%; width: 9px; height: 9px;
+    background: var(--signal); transform: translateY(-50%) rotate(45deg);
+    transition: top 90ms linear;
+  }
+  .rail-list { list-style: none; margin: 0; padding: 0; }
+  .rail-list li {
+    position: absolute; left: 0; width: 100%; transform: translateY(-50%);
+    display: flex; align-items: center; gap: 0;
+  }
+  .rail-list .tick { display: block; margin-left: 29px; width: 11px; height: 1px; background: var(--ink-30); }
+  .rail-list .lab {
+    margin-left: 8px; font-size: 11px; line-height: 1; letter-spacing: 0.01em;
+    color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .rail-list li.on .tick { background: var(--ink); width: 15px; margin-left: 25px; }
+  .rail-list li.on .lab { color: var(--ink); font-weight: 700; }
+
+  /* ---------- header ---------- */
+  .top {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 24px;
+    padding-top: 22px; padding-bottom: 20px; border-bottom: 1px solid var(--ink-16);
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: 10px;
+    font-family: var(--font-display); font-variation-settings: "wdth" 106; font-weight: 750;
+    font-size: 1.28rem; letter-spacing: -0.015em; color: var(--ink); text-decoration: none;
+  }
+  .brand:hover { color: var(--ink); }
+  .brand .gem { color: var(--signal); font-size: 1.05em; line-height: 1; transform: translateY(-1px); }
+  .nav { display: flex; flex-wrap: wrap; gap: 6px 26px; font-size: 0.94rem; font-weight: 500; }
+  .nav a { color: var(--ink); text-decoration: none; padding: 4px 0; border-bottom: 1px solid transparent; }
+  .nav a:hover { border-bottom-color: var(--signal); color: var(--ink); }
+
+  /* ---------- hero ---------- */
+  .hero { position: relative; overflow: hidden; padding-top: clamp(40px, 5vw, 76px); padding-bottom: clamp(56px, 7vw, 104px); }
+  .rings { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
+  .hero-grid {
+    position: relative; z-index: 1;
+    display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+    gap: clamp(32px, 5vw, 68px); align-items: start;
+  }
+  .hero-grid > *, .hero-copy { min-width: 0; }
+  h1 {
+    font-family: var(--font-display); font-variation-settings: "wdth" 114; font-weight: 820;
+    font-size: clamp(2.6rem, 6.1vw, 5.7rem); line-height: 0.93; letter-spacing: -0.028em;
+    color: var(--ink); margin-left: -0.04em;
+  }
+  .lede { margin-top: 26px; font-size: clamp(1.06rem, 1.35vw, 1.2rem); line-height: 1.58; color: var(--ink); max-width: 46ch; }
+  .lede strong { font-weight: 600; }
+  .lede .soft { color: var(--muted); }
+
+  .cmd {
+    display: flex; align-items: stretch; gap: 0; margin-top: 30px; max-width: 480px;
+    border: 1.5px solid var(--ink); background: var(--surface);
+  }
+  .cmd code {
+    flex: 1 1 auto; min-width: 0; padding: 13px 16px; font-size: 0.92rem; line-height: 1.4;
+    display: flex; align-items: center; white-space: nowrap; overflow-x: auto; color: var(--ink);
+  }
+  .cmd .copy { flex: none; }
+  .cmd .prompt { color: var(--signal); font-weight: 700; margin-right: 8px; user-select: none; }
+  .copy {
+    border: 0; border-left: 1.5px solid var(--ink); background: var(--ink); color: var(--paper);
+    font-family: var(--font-body); font-weight: 600; font-size: 0.88rem; letter-spacing: 0.01em;
+    padding: 0 18px; cursor: pointer; min-width: 84px; transition: background-color 120ms ease, color 120ms ease;
+  }
+  .copy:hover { background: var(--sea); }
+  .copy.done { background: var(--signal); color: var(--ink); }
+  .alt-install { margin-top: 12px; font-size: 0.94rem; color: var(--muted); }
+  .alt-install code { color: var(--ink); background: var(--ink-08); padding: 2px 6px; }
+
+  .facts { margin: 34px 0 0; padding: 0; max-width: 46ch; border-top: 1px solid var(--ink-16); }
+  .facts div { display: grid; grid-template-columns: 7.2em 1fr; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--ink-08); }
+  .facts dt { font-size: 0.86rem; font-weight: 600; color: var(--muted); }
+  .facts dd { margin: 0; font-size: 0.94rem; line-height: 1.5; }
+
+  /* ---------- terminal demo ---------- */
+  .term {
+    min-width: 0;
+    background: var(--panel); color: var(--panel-ink);
+    border: 1.5px solid var(--ink);
+    box-shadow: 7px 7px 0 var(--ink-16);
+    font-size: 0.9rem; line-height: 1.55;
+    min-height: 520px; display: flex; flex-direction: column;
+  }
+  .term-bar {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap;
+    padding: 11px 18px; border-bottom: 1px solid var(--panel-rule);
+    font-size: 0.82rem; color: var(--panel-dim);
+  }
+  .term-name { font-family: var(--font-display); font-variation-settings: "wdth" 104; font-weight: 650; color: var(--panel-ink); font-size: 0.98rem; letter-spacing: -0.005em; display: inline-flex; gap: 8px; align-items: center; }
+  .term-name .g { color: var(--signal); }
+  .term-meta { font-family: var(--font-code); font-size: 0.74rem; letter-spacing: 0; }
+  .term-body { padding: 20px 20px 8px; display: flex; flex-direction: column; gap: 14px; flex: 1 1 auto; }
+  .term-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 12px 20px 14px; border-top: 1px solid var(--panel-rule);
+  }
+  .term-hint { color: var(--panel-dim); font-size: 0.82rem; }
+  .term-replay {
+    background: transparent; color: var(--panel-ink); border: 1px solid var(--panel-rule);
+    font-family: var(--font-body); font-size: 0.8rem; font-weight: 500; padding: 6px 12px; cursor: pointer;
+  }
+  .term-replay:hover { border-color: var(--panel-dim); }
+
+  .ln-user { font-family: var(--font-code); font-size: 0.9rem; color: var(--panel-ink); min-height: 1.5em; }
+  .ln-user .pfx { color: var(--signal); font-weight: 700; margin-right: 6px; }
+  .caret { display: inline-block; width: 0.55em; height: 1.05em; background: var(--signal); vertical-align: -0.15em; margin-left: 2px; animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .think { border-left: 2px solid var(--panel-rule); padding: 2px 0 2px 12px; }
+  .think-name { display: block; font-family: var(--font-code); font-size: 0.74rem; color: var(--signal); margin-bottom: 3px; }
+  .think p { color: var(--panel-dim); font-style: italic; font-size: 0.86rem; line-height: 1.55; }
+  .think code, .out code { font-style: normal; color: var(--panel-code); background: rgba(233, 239, 241, 0.08); padding: 1px 4px; }
+
+  .tl { border: 1px solid var(--panel-rule); padding: 10px 13px 11px; }
+  .tl-head { font-family: var(--font-code); font-size: 0.78rem; color: var(--panel-ink); display: flex; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+  .tl-head .c { color: var(--panel-dim); }
+  .tl-list { list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: 0.84rem; }
+  .tl-list li { display: flex; gap: 8px; align-items: baseline; color: var(--panel-dim); }
+  .tl-list .mk { font-family: var(--font-code); width: 1.1em; text-align: center; flex: none; }
+  .tl-list .tid { font-family: var(--font-code); font-size: 0.72rem; color: var(--panel-dim); min-width: 2em; }
+  .tl-list li.active { color: var(--panel-ink); }
+  .tl-list li.active .mk { color: var(--signal); }
+  .tl-list li.done { color: var(--panel-dim); }
+  .tl-list li.done .mk { color: var(--add); }
+  .tl-list li.done .tt { text-decoration: line-through; text-decoration-color: var(--panel-rule); }
+
+  .diff { border: 1px solid var(--panel-rule); transition: border-color 180ms ease, box-shadow 180ms ease; position: relative; }
+  .diff.applied { border-color: var(--add); box-shadow: 0 0 0 1px var(--add); }
+  .diff.rejected { border-color: var(--signal); }
+  .diff-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 8px 12px; border-bottom: 1px solid var(--panel-rule); font-family: var(--font-code); font-size: 0.76rem; }
+  .diff-op { color: var(--panel-ink); }
+  .diff-path { color: var(--panel-dim); }
+  .diff-stat { margin-left: auto; display: inline-flex; gap: 8px; }
+  .diff-stat .plus { color: var(--add); }
+  .diff-stat .minus { color: var(--del); }
+  .diff-rows { padding: 6px 0; overflow-x: auto; }
+  .drow {
+    display: grid; grid-template-columns: 2.3em 2.3em 1.5em 1fr; gap: 0;
+    font-family: var(--font-code); font-size: 0.77rem; line-height: 1.62; white-space: pre;
+    padding-right: 12px;
+  }
+  .drow .no { color: rgba(159, 199, 203, 0.55); text-align: right; padding-right: 4px; user-select: none; }
+  .drow .sg { text-align: center; user-select: none; }
+  .drow .tx { padding-left: 4px; }
+  .drow.ctx .tx { color: var(--panel-dim); }
+  .drow.del { background: var(--del-bg); }
+  .drow.del .tx, .drow.del .sg { color: var(--del); }
+  .drow.add { background: var(--add-bg); }
+  .drow.add .tx, .drow.add .sg { color: var(--add); }
+  .diff-flag {
+    position: absolute; right: -1px; top: -1px; background: var(--add); color: var(--ink);
+    font-family: var(--font-body); font-weight: 700; font-size: 0.7rem; letter-spacing: 0.02em;
+    padding: 2px 8px;
+  }
+
+  .appr-q { font-weight: 600; font-size: 0.92rem; color: var(--panel-ink); margin-bottom: 9px; }
+  .keys { display: flex; flex-wrap: wrap; gap: 8px; }
+  .key {
+    display: inline-flex; align-items: center; gap: 7px;
+    background: transparent; color: var(--panel-ink); border: 1px solid var(--panel-rule);
+    font-family: var(--font-body); font-size: 0.82rem; font-weight: 500;
+    padding: 6px 11px 6px 8px; cursor: pointer;
+    transition: border-color 110ms ease, background-color 110ms ease;
+  }
+  .key kbd {
+    font-family: var(--font-code); font-size: 0.78rem; font-weight: 700;
+    color: var(--signal); border: 1px solid var(--signal); padding: 1px 6px; line-height: 1.35;
+  }
+  .key:hover:not(:disabled) { border-color: var(--signal); }
+  .key.key-go { border-color: var(--signal); }
+  .key.key-go:hover:not(:disabled) { background: var(--signal); color: var(--ink); }
+  .key.key-go:hover:not(:disabled) kbd { color: var(--ink); }
+  .key:disabled { cursor: default; opacity: 0.55; }
+  .key.chosen { opacity: 1; border-color: var(--signal); background: var(--signal); color: var(--ink); }
+  .key.chosen kbd { color: var(--ink); border-color: var(--ink); }
+  .key:focus-visible { outline-offset: 2px; }
+
+  .out { display: flex; flex-direction: column; gap: 8px; }
+  .out-row { font-family: var(--font-code); font-size: 0.8rem; }
+  .out-row.ok { color: var(--add); }
+  .out-row.no { color: var(--del); }
+  .out-row.note { color: var(--panel-dim); }
+  .out-say { color: var(--panel-ink); font-size: 0.88rem; line-height: 1.55; }
+
+  /* no-JS: show the whole demo statically */
+  .no-js .term-body [hidden] { display: flex !important; }
+  .no-js .term-body .appr, .no-js .term-body .out { display: none !important; }
+  .no-js .term-hint { display: none; }
+
+  /* ---------- bands ---------- */
+  .band {
+    border-top: 1px solid var(--ink-16);
+    padding-top: clamp(44px, 6vw, 84px); padding-bottom: clamp(44px, 6vw, 84px);
+    display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: clamp(28px, 5vw, 72px); align-items: start;
+  }
+  .band-k {
+    grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; margin-bottom: -8px;
+    font-size: 0.82rem; color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .band-k .rule { height: 1px; flex: 1 1 auto; background: var(--ink-08); }
+  .band-side h2 {
+    font-family: var(--font-display); font-variation-settings: "wdth" 106; font-weight: 720;
+    font-size: clamp(1.9rem, 3.1vw, 2.85rem); line-height: 0.98; letter-spacing: -0.02em; color: var(--ink);
+  }
+  .band-side .body { margin-top: 18px; max-width: 44ch; font-size: 1rem; line-height: 1.62; }
+  .band-side .body + .body { margin-top: 12px; }
+  .band-side .body code, .band-art code, .caption code, .steps code, .plugins code { background: var(--ink-08); padding: 1px 5px; font-size: 0.85em; }
+  .band-art { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  h3.sub {
+    font-family: var(--font-display); font-variation-settings: "wdth" 104; font-weight: 640;
+    font-size: 1.02rem; letter-spacing: -0.005em; color: var(--ink); margin-bottom: 8px;
+  }
+
+  /* sheets: chalk panels with the square-corner chart-sheet look */
+  .sheet { background: var(--surface); border: 1.5px solid var(--ink); padding: 20px 22px; position: relative; min-width: 0; }
+  .sheet + .sheet { margin-top: 0; }
+  .caption { font-size: 0.9rem; color: var(--muted); max-width: 62ch; line-height: 1.55; }
+
+  /* key ledger */
+  .kl { display: flex; flex-direction: column; }
+  .kl-row { display: grid; grid-template-columns: 2.6em 1fr; gap: 14px; padding: 12px 0; align-items: baseline; }
+  .kl-row + .kl-row { border-top: 1px solid var(--ink-08); }
+  .kl-key {
+    font-family: var(--font-code); font-weight: 700; font-size: 1rem; color: var(--signal);
+    border: 1.5px solid var(--signal); text-align: center; padding: 2px 0; line-height: 1.4; background: transparent;
+  }
+  .kl-row p { font-size: 0.97rem; line-height: 1.5; }
+  .kl-row p strong { font-weight: 650; }
+  .reject-note { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--ink-08); }
+  .reject-note .lead { font-size: 0.9rem; color: var(--muted); margin-bottom: 6px; }
+  .reject-note .quote { font-family: var(--font-code); font-size: 0.8rem; line-height: 1.55; color: var(--ink); background: var(--paper); border-left: 2px solid var(--signal); padding: 9px 12px; }
+  .fine { font-size: 0.86rem; color: var(--muted); line-height: 1.55; margin-top: 14px; }
+
+  /* task memory block */
+  .mem {
+    margin: 0; font-family: var(--font-code); font-size: 0.78rem; line-height: 1.68; color: var(--ink);
+    white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2;
+  }
+  .mem .h { color: var(--sea); font-weight: 700; }
+  .mem .g { color: var(--muted); }
+  .mem .hi { color: var(--signal); font-weight: 700; }
+  .mem .ok { color: var(--sea); }
+
+  /* function index */
+  .index { display: flex; flex-direction: column; border-top: 1.5px solid var(--ink); }
+  .ix-row { display: grid; grid-template-columns: 10.6em minmax(0, 1fr); gap: 18px; padding: 11px 0; border-bottom: 1px solid var(--ink-08); align-items: baseline; }
+  .ix-row h3 { font-family: var(--font-body); font-size: 0.9rem; font-weight: 650; color: var(--ink); }
+  .ix-row p { font-family: var(--font-code); font-size: 0.76rem; line-height: 1.7; color: var(--muted); overflow-wrap: anywhere; }
+  .ix-row p b { font-weight: 500; color: var(--ink); }
+  .plugins-block { margin-top: 26px; padding-top: 20px; border-top: 1.5px solid var(--ink); display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: clamp(20px, 3vw, 40px); }
+  .plugins-block .pl-list { list-style: none; display: flex; flex-direction: column; gap: 10px; font-size: 0.95rem; }
+  .plugins-block .pl-list code { font-size: 0.82em; }
+  .plugins-block .pl-list .pl-name { font-family: var(--font-code); font-weight: 700; font-size: 0.86rem; }
+
+  /* install */
+  .steps { list-style: none; counter-reset: step; display: flex; flex-direction: column; gap: 22px; }
+  .steps > li { counter-increment: step; display: grid; grid-template-columns: 2.2em minmax(0, 1fr); gap: 4px 16px; }
+  .steps > li::before {
+    content: counter(step); font-family: var(--font-display); font-variation-settings: "wdth" 108; font-weight: 760;
+    font-size: 1.65rem; line-height: 1; color: var(--signal); grid-row: 1 / span 3;
+  }
+  .steps .step-h { font-weight: 650; font-size: 1.02rem; }
+  .steps .cmd { margin-top: 8px; max-width: 520px; }
+  .steps .fine { margin-top: 8px; }
+  .reqs { margin: 28px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; border-top: 1px solid var(--ink-16); padding-top: 18px; }
+  .reqs dt { font-size: 0.82rem; font-weight: 650; color: var(--muted); margin-bottom: 2px; }
+  .reqs dd { margin: 0; font-size: 0.92rem; line-height: 1.5; }
+  .slash-list { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--ink-08); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 26px; font-size: 0.92rem; }
+  .slash-list div { line-height: 1.5; }
+  .slash-list code { color: var(--ink); font-weight: 500; }
+  .slash-list span { color: var(--muted); }
+
+  /* footer */
+  .foot { border-top: 1px solid var(--ink-16); padding-top: 22px; padding-bottom: 40px; display: flex; flex-wrap: wrap; gap: 10px 28px; justify-content: space-between; align-items: baseline; font-size: 0.88rem; color: var(--muted); }
+  .foot .brand { font-size: 1.02rem; }
+  .foot .meta { display: flex; flex-wrap: wrap; gap: 6px 22px; }
+
+  /* ---------- responsive ---------- */
+  @media (max-width: 980px) {
+    .hero-grid { grid-template-columns: minmax(0, 1fr); }
+    .term { min-height: 0; }
+    .band { grid-template-columns: minmax(0, 1fr); }
+    .band-side .body { max-width: 62ch; }
+  }
+  @media (max-width: 640px) {
+    body { font-size: 1rem; }
+    .pair, .plugins-block, .reqs, .slash-list { grid-template-columns: minmax(0, 1fr); }
+    .ix-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    .cmd { max-width: 100%; }
+    .cmd code { font-size: 0.76rem; padding: 9px 10px; white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
+    .cmd code .prompt { flex: none; }
+    .cmd .prompt { margin-right: 6px; }
+    .copy { padding: 0 11px; min-width: 64px; font-size: 0.8rem; }
+    .steps .cmd { max-width: 100%; }
+    .term-bar { padding: 10px 14px; }
+    .term-foot { padding: 11px 14px 12px; }
+    .mem { font-size: 0.71rem; }
+    .facts div { grid-template-columns: 6.4em 1fr; gap: 10px; }
+    .term-body { padding: 16px 14px 6px; }
+    .drow { font-size: 0.71rem; grid-template-columns: 1.9em 1.9em 1.3em 1fr; }
+    .sheet { padding: 16px; }
+    .top { padding-top: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+    .caret { animation: none; }
+  }
+</style>
+<a class="skip" href="#main">Skip to content</a>
+
+<nav class="rail" aria-hidden="true">
+  <div class="rail-line"></div>
+  <div class="rail-mark" id="railMark"></div>
+  <ol class="rail-list" id="railList">
+    <li data-top="0" style="top:8%"><span class="tick"></span><span class="lab">0 m</span></li>
+    <li data-top="20" style="top:24%"><span class="tick"></span><span class="lab">20 m</span></li>
+    <li data-top="45" style="top:40%"><span class="tick"></span><span class="lab">45 m</span></li>
+    <li data-top="95" style="top:72%"><span class="tick"></span><span class="lab">95 m</span></li>
+    <li data-top="120" style="top:88%"><span class="tick"></span><span class="lab">120 m</span></li>
+  </ol>
+</nav>
+
+<div class="wrap">
+  <div class="inner">
+
+    <header class="top">
+      <a class="brand" href="#top" aria-label="deepcode home"><span class="gem" aria-hidden="true">◆</span> deepcode</a>
+      <nav class="nav" aria-label="Sections">
+        <a href="#approval">approval</a>
+        <a href="#memory">memory</a>
+        <a href="#tools">tools</a>
+        <a href="#install">install</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero" id="top" aria-labelledby="hero-h">
+        <svg class="rings" viewBox="0 0 1200 760" preserveAspectRatio="xMaxYMin slice" aria-hidden="true" focusable="false">
+          <g fill="none" stroke="#0D2230" stroke-opacity="0.055" stroke-width="1">
+            <circle cx="1040" cy="120" r="110"/><circle cx="1040" cy="120" r="190"/>
+            <circle cx="1040" cy="120" r="270"/><circle cx="1040" cy="120" r="350"/>
+            <circle cx="1040" cy="120" r="430"/><circle cx="1040" cy="120" r="510"/>
+            <circle cx="1040" cy="120" r="590"/><circle cx="1040" cy="120" r="670"/>
+          </g>
+          <g stroke="#0D2230" stroke-opacity="0.07" stroke-width="1">
+            <line x1="1040" y1="120" x2="360" y2="700"/>
+            <line x1="1040" y1="120" x2="20" y2="420"/>
+          </g>
+        </svg>
+
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <h1 id="hero-h">It asks<br>before it acts.</h1>
+            <p class="lede">deepcode is a coding agent that runs in your terminal, on DeepSeek. It reads and searches freely; <strong>every file edit and shell command stops at a one-key gate</strong> until you say yes. And the plan it is working on is written down and shown to it on every request, so a fast model never loses the thread.</p>
+
+            <div class="cmd" role="group" aria-label="Install command">
+              <code><span class="prompt" aria-hidden="true">$</span>npm install -g deepseek-deepcode</code>
+              <button class="copy" type="button" id="copyHero" data-copy="npm install -g deepseek-deepcode">Copy</button>
+            </div>
+            <p class="alt-install">Python SDK, bundles the same CLI: <code>pip install deepseek-deepcode</code></p>
+
+            <dl class="facts">
+              <div><dt>Runtime</dt><dd>Node 24. No npm dependencies to install.</dd></div>
+              <div><dt>Approval</dt><dd>Writes and shell commands wait for a keypress. Reading never asks.</dd></div>
+              <div><dt>Memory</dt><dd>Goal, tasks, requests and uncommitted work are injected into every request.</dd></div>
+            </dl>
+          </div>
+
+          <div class="term" id="demo" aria-label="Interactive deepcode session: try pressing y or n">
+            <div class="term-bar">
+              <span class="term-name"><span class="g" aria-hidden="true">◆</span> deepcode</span>
+              <span class="term-meta">deepseek-flash · thinking collapse</span>
+            </div>
+            <div class="term-body">
+              <div class="ln-user"><span class="pfx" aria-hidden="true">❯</span><span id="userText"></span><span class="caret" id="caret" aria-hidden="true"></span></div>
+
+              <div class="think" id="blkThink" hidden>
+                <span class="think-name">✦ thinking</span>
+                <p>The test patches <code>client.sleep</code>, but the client awaits <code>asyncio.sleep</code>. The patch never lands, so the third retry is still sleeping when the assertion runs.</p>
+              </div>
+
+              <div class="tl" id="blkTasks" hidden>
+                <div class="tl-head"><span>☑ task_list</span><span class="c" id="tlCount">3 tasks</span></div>
+                <ul class="tl-list" id="tlList">
+                  <li data-task="t1"><span class="mk" aria-hidden="true">☐</span><span class="tid">T1</span><span class="tt">Read the retry test</span></li>
+                  <li data-task="t2"><span class="mk" aria-hidden="true">☐</span><span class="tid">T2</span><span class="tt">Patch the sleep target</span></li>
+                  <li data-task="t3"><span class="mk" aria-hidden="true">☐</span><span class="tid">T3</span><span class="tt">Run the suite 20 times</span></li>
+                </ul>
+              </div>
+
+              <div class="diff" id="blkDiff" hidden>
+                <div class="diff-head">
+                  <span class="diff-op">✎ edit_file</span>
+                  <span class="diff-path">tests/test_retry.py</span>
+                  <span class="diff-stat"><span class="plus">+1</span><span class="minus">−1</span></span>
+                </div>
+                <div class="diff-rows" role="img" aria-label="Diff: replace the patched client.sleep with client.asyncio.sleep">
+                  <div class="drow ctx"><span class="no">2</span><span class="no">2</span><span class="sg"></span><span class="tx">async def test_retry(mp):</span></div>
+                  <div class="drow del"><span class="no">3</span><span class="no"></span><span class="sg">−</span><span class="tx">    mp.setattr(client, "sleep", fake_sleep)</span></div>
+                  <div class="drow add"><span class="no"></span><span class="no">3</span><span class="sg">+</span><span class="tx">    mp.setattr(client.asyncio, "sleep", fake_sleep)</span></div>
+                  <div class="drow ctx"><span class="no">4</span><span class="no">4</span><span class="sg"></span><span class="tx">    await run()</span></div>
+                </div>
+                <div class="diff-flag" id="diffFlag" hidden>applied</div>
+              </div>
+
+              <div class="appr" id="blkAppr" hidden>
+                <p class="appr-q" id="apprQ">Apply this change?</p>
+                <div class="keys" role="group" aria-label="Approval options">
+                  <button type="button" class="key key-go" data-key="y"><kbd>y</kbd> apply</button>
+                  <button type="button" class="key" data-key="n"><kbd>n</kbd> reject</button>
+                  <button type="button" class="key" data-key="a"><kbd>a</kbd> always allow</button>
+                  <button type="button" class="key" data-key="e"><kbd>e</kbd> edit / feedback</button>
+                </div>
+              </div>
+
+              <div class="out" id="blkOut" aria-live="polite" hidden></div>
+            </div>
+            <div class="term-foot">
+              <span class="term-hint" id="demoHint">Your turn: press y or n</span>
+              <button type="button" class="term-replay" id="replayBtn">Replay session</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 20 m -->
+      <section class="band" id="approval" aria-labelledby="h-approval" data-depth="20">
+        <p class="band-k"><span>20 m</span><span class="rule" aria-hidden="true"></span></p>
+        <div class="band-side">
+          <h2 id="h-approval">Nothing changes without a keypress.</h2>
+          <p class="body">Reading is free: listing, searching, fetching pages and running read-only tools never interrupt you. Writing and running are not.</p>
+          <p class="body">An edit shows its exact diff before anything touches disk. A shell command sits in its own box, with the whole command visible. One key settles it, and <code>a</code> stops the asking for that tool for the rest of the session.</p>
+        </div>
+        <div class="band-art">
+          <div class="sheet">
+            <div class="kl">
+              <div class="kl-row"><kbd class="kl-key">y</kbd><p><strong>Apply once.</strong> The edit is written or the command runs.</p></div>
+              <div class="kl-row"><kbd class="kl-key">n</kbd><p><strong>Reject.</strong> Nothing changes. The model is told it was refused, and tries a different way.</p></div>
+              <div class="kl-row"><kbd class="kl-key">a</kbd><p><strong>Always allow.</strong> That one tool goes unprompted for the rest of this session.</p></div>
+              <div class="kl-row"><kbd class="kl-key">e</kbd><p><strong>Edit or give feedback.</strong> You type a sentence with the keys; the model reworks the call around your note.</p></div>
+            </div>
+            <div class="reject-note">
+              <p class="lead">After a rejection the model is not left guessing. It receives:</p>
+              <p class="quote">The user rejected this tool call and gave this feedback: "patch client.asyncio.sleep, not time.sleep". Adjust the approach accordingly; do not repeat the same call unchanged.</p>
+            </div>
+            <p class="fine">Read-only tools run without asking: <code>read_file</code>, <code>list_dir</code>, <code>search_files</code>, <code>web_search</code>, <code>task_list</code> and the rest of the catalogue.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 45 m -->
+      <section class="band" id="memory" aria-labelledby="h-memory" data-depth="45">
+        <p class="band-k"><span>45 m</span><span class="rule" aria-hidden="true"></span></p>
+        <div class="band-side">
+          <h2 id="h-memory">The plan lives in the prompt.</h2>
+          <p class="body">Fast models drift in long sessions. They forget the second request, repeat finished work, and lose the thread after a compaction. deepcode does not trust the model to remember any of it.</p>
+          <p class="body">Your first request becomes the goal, every message you send is logged, and the task list the model keeps with <code>task_list</code> is saved to <code>.deepcode/tasks.json</code>. On every single request, code renders that state back into the system prompt: goal, checklist, what is still unfinished, what is uncommitted in git, which files were touched.</p>
+          <p class="body">When the chat outgrows its budget, older turns are dropped and a line in the interface says so. This block is not dropped.</p>
+        </div>
+        <div class="band-art">
+          <div class="sheet">
+<pre class="mem" aria-label="Example task memory block injected into every request"><span class="h">## Task memory</span> <span class="g">(from .deepcode/tasks.json, rebuilt on every request)</span>
+<span class="g">Goal:</span> Fix the flaky retry test
+<span class="g">User requests so far:</span>
+  1. Fix the flaky retry test in tests/test_retry.py
+  2. Run it twenty times before calling it fixed
+<span class="g">Tasks (1/3 done, 1 in progress):</span>
+  <span class="ok">[x]</span> T1 Read the retry test
+  <span class="hi">[~]</span> T2 Patch the sleep target — in progress
+  [ ] T3 Run the suite 20 times
+
+<span class="h">Non-committed work</span> <span class="g">(outstanding: finish or commit before wrapping up)</span>
+  In progress: T2 Patch the sleep target
+  Pending: T3 Run the suite 20 times
+  Git: branch fix/retry · 2 uncommitted: M src/client.py, ?? tests/test_retry.py</pre>
+          </div>
+          <p class="caption">Code builds this from disk each time, so it cannot drift. When the tree is clean and every task is done, the outstanding section is left out altogether.</p>
+        </div>
+      </section>
+
+      <!-- 95 m -->
+      <section class="band" id="tools" aria-labelledby="h-tools" data-depth="95">
+        <p class="band-k"><span>95 m</span><span class="rule" aria-hidden="true"></span></p>
+        <div class="band-side">
+          <h2 id="h-tools">Sixty tools before you add one.</h2>
+          <p class="body">Most coding agents stop at the filesystem. deepcode ships with the reference sets and live sources a technical question tends to need, every one callable without a key of its own. Local guides are deterministic; live tools read public sources.</p>
+          <p class="body">And the catalogue is open: a plugin is a file.</p>
+        </div>
+        <div class="band-art">
+          <div class="index" aria-label="Tool catalogue">
+            <div class="ix-row"><h3>Coding</h3><p><b>read_file</b>, <b>list_dir</b>, <b>search_files</b>, <b>edit_file</b>, <b>write_file</b>, <b>run_command</b></p></div>
+            <div class="ix-row"><h3>Web</h3><p><b>web_search</b>, <b>web_fetch</b></p></div>
+            <div class="ix-row"><h3>Science</h3><p><b>bio_search</b>, <b>bio_fetch</b> (PubMed, UniProt, PDB, PubChem, ClinicalTrials.gov), <b>patent_search</b>, <b>patent_fetch</b> (Google Patents), <b>physics_search</b>, <b>physics_constants</b> (NIST CODATA), <b>ontology_search</b>, <b>ontology_fetch</b> (EMBL-EBI OLS), <b>taxonomy_search</b>, <b>taxonomy_fetch</b> (NCBI, GBIF), <b>math_eval</b>, <b>oeis_search</b>, <b>algo_graph</b>, <b>algo_string</b>, <b>algo_number</b></p></div>
+            <div class="ix-row"><h3>Compliance &amp; security</h3><p><b>gxp_guide</b>, <b>gxp_rtm</b>, <b>gdpr_guide</b>, <b>hipaa_guide</b>, <b>sox_guide</b>, <b>code_review</b>, <b>security_scan</b>, <b>dep_vuln_scan</b>, <b>header_audit</b></p></div>
+            <div class="ix-row"><h3>Interfaces &amp; platforms</h3><p><b>ui_guide</b>, <b>color_tool</b>, <b>font_search</b>, <b>icon_search</b>, <b>icon_get</b>, <b>drawio_create</b>, <b>mermaid_check</b>, <b>mermaid_create</b>, <b>veeva_guide</b>, <b>veeva_vql_lint</b>, <b>a2a_guide</b>, <b>a2a_agent_card</b>, <b>a2a_send_message</b>, <b>cloud_guide</b>, <b>cloud_cli</b>, <b>kubectl_cli</b>, <b>palantir_guide</b>, <b>dataiku_guide</b>, <b>terraform_guide</b>, <b>pulumi_guide</b>, <b>kubernetes_guide</b></p></div>
+            <div class="ix-row"><h3>Learning</h3><p><b>ml_metrics</b>, <b>ml_split</b>, <b>ml_guide</b>, <b>dl_architect</b>, <b>dl_guide</b></p></div>
+            <div class="ix-row"><h3>Memory &amp; skills</h3><p><b>task_list</b>, <b>plugin_skill</b></p></div>
+          </div>
+          <div class="plugins-block">
+            <div>
+              <h3 class="sub">Plugins are files</h3>
+              <p class="fine">Drop <code>name.plugin.mjs</code> into <code>~/.deepcode/plugins</code>, or a <code>.json</code> with a command. Two ship in the box:</p>
+            </div>
+            <ul class="pl-list">
+              <li><span class="pl-name">graphics</span> renders SVG charts (bar, line, area, pie, donut, scatter, sparkline), terminal charts, and a chart-craft skill. <code>deepcode plugins install graphics</code></li>
+              <li><span class="pl-name">gpu</span> reports local GPUs and estimates whether a model fits in VRAM, with a gpu-tuning skill. <code>deepcode plugins install gpu</code></li>
+              <li class="fine">Disable one per project in <code>.deepcode/plugins.json</code>. A disabled plugin is never imported, and its tools and skills leave the prompt.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 120 m -->
+      <section class="band" id="install" aria-labelledby="h-install" data-depth="120">
+        <p class="band-k"><span>120 m</span><span class="rule" aria-hidden="true"></span></p>
+        <div class="band-side">
+          <h2 id="h-install">One command, then a key.</h2>
+          <p class="body">The npm package is <code>deepseek-deepcode</code>; the command it installs is <code>deepcode</code>. The Python SDK carries the same name and bundles the same CLI.</p>
+          <p class="body">No build step, no runtime dependencies. A live session costs what DeepSeek charges for the tokens; each reply prints its token count and an estimate, and the prices are editable.</p>
+        </div>
+        <div class="band-art">
+          <ol class="steps">
+            <li>
+              <div class="step-h">Install</div>
+              <div class="cmd" role="group" aria-label="Install command">
+                <code><span class="prompt" aria-hidden="true">$</span>npm install -g deepseek-deepcode</code>
+                <button class="copy" type="button" data-copy="npm install -g deepseek-deepcode">Copy</button>
+              </div>
+              <p class="fine">Python SDK: <code>pip install deepseek-deepcode</code> then <code>from deepseek_deepcode import DeepCode</code>.</p>
+            </li>
+            <li>
+              <div class="step-h">Give it a key</div>
+              <div class="cmd" role="group" aria-label="API key command">
+                <code><span class="prompt" aria-hidden="true">$</span>$env:DEEPSEEK_API_KEY = "sk-…"</code>
+                <button class="copy" type="button" data-copy='$env:DEEPSEEK_API_KEY = "sk-…"'>Copy</button>
+              </div>
+              <p class="fine">bash and zsh: <code>export DEEPSEEK_API_KEY=sk-…</code>. Create one at <a href="https://platform.deepseek.com/api_keys" rel="noopener">platform.deepseek.com/api_keys</a>. Only this variable is required.</p>
+            </li>
+            <li>
+              <div class="step-h">Run it in a project</div>
+              <div class="cmd" role="group" aria-label="Run command">
+                <code><span class="prompt" aria-hidden="true">$</span>deepcode</code>
+                <button class="copy" type="button" data-copy="deepcode">Copy</button>
+              </div>
+              <p class="fine">One-shot: <code>deepcode -p "fix the tests"</code>. Machine-readable: add <code>--json</code>. Add the bundled chart and GPU tools: <code>deepcode plugins install graphics</code>.</p>
+            </li>
+          </ol>
+          <dl class="reqs">
+            <div><dt>Runtime</dt><dd>Node 24 or newer. Nothing to compile.</dd></div>
+            <div><dt>Systems</dt><dd>Windows, macOS and Linux in one codebase.</dd></div>
+            <div><dt>Licence</dt><dd>MIT. Source and guides sit in the package.</dd></div>
+          </dl>
+          <div class="slash-list" aria-label="Slash commands">
+            <div><code>/task</code> <span>shows what the agent is tracking</span></div>
+            <div><code>/diff</code> <span>shows every change made this session</span></div>
+            <div><code>/cost</code> <span>breaks down tokens and estimate</span></div>
+            <div><code>/plugins</code> <span>lists, enables or disables plugins</span></div>
+            <div><code>/thinking</code> <span>switches the thinking trace between collapse, keep and quiet</span></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <a class="brand" href="#top"><span class="gem" aria-hidden="true">◆</span> deepcode</a>
+      <div class="meta">
+        <span>A terminal coding agent for DeepSeek.</span>
+        <span>MIT licence.</span>
+        <span>Zero runtime dependencies.</span>
+      </div>
+    </footer>
+
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  document.documentElement.classList.remove('no-js');
+  var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+
+  /* ---------------- copy buttons ---------------- */
+  $$('.copy').forEach(function (btn) {
+    var label = btn.textContent;
+    var timer = null;
+    btn.addEventListener('click', function () {
+      var text = btn.getAttribute('data-copy') || '';
+      var finish = function (ok) {
+        btn.textContent = ok ? 'Copied' : 'Press Ctrl+C';
+        btn.classList.toggle('done', ok);
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(function () { btn.textContent = label; btn.classList.remove('done'); }, 1700);
+      };
+      var fallback = function () {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.left = '-999px';
+          document.body.appendChild(ta); ta.select();
+          var ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          finish(ok);
+        } catch (e) { finish(false); }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { finish(true); }, fallback);
+      } else fallback();
+    });
+  });
+
+  /* ---------------- depth rail ---------------- */
+  var railMark = $('#railMark');
+  var railItems = $$('#railList li');
+  var sections = [{ el: $('#top'), depth: '0' }].concat($$('section.band[data-depth]').map(function (s) { return { el: s, depth: s.getAttribute('data-depth') }; }));
+  var railTops = [8, 24, 40, 56, 72, 88];
+  var ticking = false;
+  function updateRail() {
+    ticking = false;
+    var doc = document.documentElement;
+    var max = Math.max(1, doc.scrollHeight - window.innerHeight);
+    var p = Math.min(1, Math.max(0, window.scrollY / max));
+    var pos = railTops[0] + (railTops[railTops.length - 1] - railTops[0]) * p;
+    if (railMark) railMark.style.top = pos.toFixed(2) + '%';
+    var current = 0;
+    for (var i = 0; i < sections.length; i++) {
+      var top = sections[i].el.getBoundingClientRect().top;
+      if (top <= window.innerHeight * 0.38) current = i;
+    }
+    railItems.forEach(function (li, idx) { li.classList.toggle('on', idx === current); });
+  }
+  function requestRail() {
+    if (ticking) return;
+    ticking = true;
+    window.requestAnimationFrame(updateRail);
+  }
+  window.addEventListener('scroll', requestRail, { passive: true });
+  window.addEventListener('resize', requestRail);
+  updateRail();
+
+  /* ---------------- hero demo ---------------- */
+  var demo = $('#demo');
+  var userText = $('#userText'), caret = $('#caret');
+  var blkThink = $('#blkThink'), blkTasks = $('#blkTasks'), blkDiff = $('#blkDiff'), blkAppr = $('#blkAppr'), blkOut = $('#blkOut');
+  var diffFlag = $('#diffFlag'), tlCount = $('#tlCount'), demoHint = $('#demoHint'), replayBtn = $('#replayBtn');
+  var keys = $$('.key', demo);
+  var PROMPT = 'Fix the flaky retry test in tests/test_retry.py';
+  var token = 0;
+  var phase = 'idle'; // idle | typing | await | applied | rejected
+  var timers = [];
+
+  function later(fn, ms) { var id = setTimeout(fn, ms); timers.push(id); return id; }
+  function clearTimers() { timers.forEach(clearTimeout); timers = []; }
+
+  function setTask(id, state) {
+    var li = $('li[data-task="' + id + '"]', blkTasks);
+    if (!li) return;
+    var mk = $('.mk', li);
+    li.classList.remove('active', 'done');
+    if (state === 'done') { li.classList.add('done'); mk.textContent = '☑'; }
+    else if (state === 'active') { li.classList.add('active'); mk.textContent = '▶'; }
+    else { mk.textContent = '☐'; }
+    var done = $$('li.done', blkTasks).length;
+    tlCount.textContent = done + '/3 done';
+  }
+
+  function setKeysDisabled(disabled) { keys.forEach(function (k) { k.disabled = disabled; }); }
+  function clearChosen() { keys.forEach(function (k) { k.classList.remove('chosen'); }); }
+
+  function resetDemo() {
+    clearTimers();
+    token++;
+    phase = 'idle';
+    userText.textContent = '';
+    caret.hidden = false;
+    [blkThink, blkTasks, blkDiff, blkAppr, blkOut].forEach(function (b) { b.hidden = true; });
+    diffFlag.hidden = true;
+    blkDiff.classList.remove('applied', 'rejected');
+    blkOut.innerHTML = '';
+    setTask('t1', 'pending'); setTask('t2', 'pending'); setTask('t3', 'pending');
+    tlCount.textContent = '3 tasks';
+    clearChosen();
+    setKeysDisabled(true);
+    demoHint.textContent = 'Your turn: press y or n';
+  }
+
+  function showReady() {
+    userText.textContent = PROMPT;
+    caret.hidden = true;
+    blkThink.hidden = false; blkTasks.hidden = false; blkDiff.hidden = false; blkAppr.hidden = false;
+    setTask('t1', 'done'); setTask('t2', 'active'); setTask('t3', 'pending');
+    phase = 'await';
+    setKeysDisabled(false);
+    demoHint.textContent = 'Your turn: press y or n';
+  }
+
+  function play() {
+    resetDemo();
+    var my = token;
+    if (reduceMotion) { showReady(); return; }
+    phase = 'typing';
+    var i = 0;
+    (function type() {
+      if (my !== token) return;
+      i++;
+      userText.textContent = PROMPT.slice(0, i);
+      if (i < PROMPT.length) { later(type, 17 + (PROMPT.charCodeAt(i - 1) % 5) * 4); return; }
+      later(function () {
+        if (my !== token) return;
+        caret.hidden = true;
+        blkThink.hidden = false;
+        later(function () {
+          if (my !== token) return;
+          blkTasks.hidden = false;
+          setTask('t1', 'done'); setTask('t2', 'active');
+          later(function () {
+            if (my !== token) return;
+            blkDiff.hidden = false;
+            later(function () {
+              if (my !== token) return;
+              blkAppr.hidden = false;
+              phase = 'await';
+              setKeysDisabled(false);
+            }, 320);
+          }, 420);
+        }, 520);
+      }, 260);
+    })();
+  }
+
+  function outcome(html) {
+    blkOut.innerHTML = html;
+    blkOut.hidden = false;
+  }
+  function row(kind, text) { return '<p class="out-row ' + kind + '">' + text + '</p>'; }
+
+  function choose(key) {
+    if (phase !== 'await') return;
+    keys.forEach(function (k) { k.classList.toggle('chosen', k.getAttribute('data-key') === key); });
+    setKeysDisabled(true);
+    if (key === 'e') {
+      // feedback does not resolve the call: explain and let the person choose again
+      keys.forEach(function (k) { k.classList.remove('chosen'); k.disabled = false; });
+      demoHint.textContent = 'e opens a feedback line in the terminal: you type a note, the model reworks the edit. Keep going: y or n.';
+      return;
+    }
+    if (key === 'n') {
+      phase = 'rejected';
+      blkDiff.classList.add('rejected');
+      outcome(row('no', '✗ rejected. Nothing was written.') +
+        '<p class="out-say">The model is told the call was refused and why. It reads the file again and proposes a different edit.</p>');
+      demoHint.textContent = 'Rejected. Replay the session to try applying.';
+      return;
+    }
+    // y or a
+    phase = 'applied';
+    blkDiff.classList.add('applied');
+    diffFlag.hidden = false;
+    setTask('t2', 'done');
+    setTask('t3', 'active');
+    var lead = key === 'a'
+      ? row('note', '✓ edit_file will be allowed for the rest of this session')
+      : '';
+    var my = token;
+    later(function () {
+      if (my !== token) return;
+      setTask('t3', 'done');
+      outcome(lead +
+        row('ok', '✓ edited tests/test_retry.py  +1 −1') +
+        row('ok', '✓ run_command  pytest tests/test_retry.py --count=20  →  20 passed') +
+        '<p class="out-say">The fix is in and verified: the patch now lands on <code>client.asyncio.sleep</code>, so the third retry no longer races the assertion.</p>');
+      demoHint.textContent = 'Applied. Replay the session to try rejecting.';
+    }, 620);
+  }
+
+  keys.forEach(function (k) {
+    k.addEventListener('click', function () { choose(k.getAttribute('data-key')); });
+  });
+  replayBtn.addEventListener('click', function () { play(); });
+
+  document.addEventListener('keydown', function (e) {
+    if (phase !== 'await') return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    var t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    var k = e.key ? e.key.toLowerCase() : '';
+    if (k === 'y' || k === 'n' || k === 'a' || k === 'e') {
+      // let a focused approval button handle its own Enter/Space; letters are not native activations, so use them
+      e.preventDefault();
+      choose(k);
+    }
+  });
+
+  /* start the session when the demo is first visible (or right away if already in view) */
+  if ('IntersectionObserver' in window) {
+    var seen = false;
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (en.isIntersecting && !seen) {
+          seen = true;
+          io.disconnect();
+          play();
+        }
+      });
+    }, { threshold: 0.25 });
+    io.observe(demo);
+  } else {
+    play();
+  }
+})();
+</script>

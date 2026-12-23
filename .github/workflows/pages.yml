@@ -1,0 +1,44 @@
+# Deploys site/ to GitHub Pages.
+# GitHub Actions' checkout action fetches by raw commit id, which a SHA-256 object-format
+# repository's server does not resolve ("couldn't find remote ref <sha256>"), so this job
+# downloads the two static files from raw.githubusercontent.com instead of using git.
+name: Deploy landing page to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download the static site
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          base="https://raw.githubusercontent.com/ganeshmantravadi19/deepseek-deepcode/main/site"
+          curl -fsSL --retry 3 "$base/index.html" -o _site/index.html
+          curl -fsSL --retry 3 "$base/artifact.html" -o _site/artifact.html
+          ls -la _site
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

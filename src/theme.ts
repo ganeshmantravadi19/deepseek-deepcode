@@ -1,0 +1,90 @@
+/**
+ * Palette and style shorthands for the deepcode terminal UI.
+ * Dark-terminal palette; all styling is a no-op when colour is disabled.
+ */
+import { style, type Style } from './ansi.ts';
+
+export const palette = {
+  brand: '#5eead4',
+  accent: '#a78bfa',
+  accentDim: '#7c6bd6',
+  blue: '#60a5fa',
+  cyan: '#22d3ee',
+  text: '#e5e7eb',
+  bright: '#f8fafc',
+  dim: '#8b93a7',
+  faint: '#5b6478',
+  border: '#3d4659',
+  borderAccent: '#6366f1',
+  green: '#4ade80',
+  greenBg: '#12261a',
+  red: '#f87171',
+  redBg: '#2a1518',
+  yellow: '#fbbf24',
+  orange: '#fb923c',
+  purple: '#c084fc',
+  code: '#fcd9a8',
+  codeBg: '#1e2330',
+  user: '#93c5fd',
+} as const;
+
+export const S = {
+  brand: { fg: palette.brand, bold: true } as Style,
+  accent: { fg: palette.accent } as Style,
+  accentBold: { fg: palette.accent, bold: true } as Style,
+  blue: { fg: palette.blue } as Style,
+  cyan: { fg: palette.cyan } as Style,
+  text: { fg: palette.text } as Style,
+  bright: { fg: palette.bright, bold: true } as Style,
+  dim: { fg: palette.dim } as Style,
+  faint: { fg: palette.faint } as Style,
+  bold: { bold: true } as Style,
+  italic: { italic: true } as Style,
+  underline: { underline: true } as Style,
+  border: { fg: palette.border } as Style,
+  borderAccent: { fg: palette.borderAccent } as Style,
+  green: { fg: palette.green } as Style,
+  red: { fg: palette.red } as Style,
+  yellow: { fg: palette.yellow } as Style,
+  orange: { fg: palette.orange } as Style,
+  user: { fg: palette.user } as Style,
+};
+
+export const t = {
+  brand: (s: string) => style(s, S.brand),
+  accent: (s: string) => style(s, S.accent),
+  accentBold: (s: string) => style(s, S.accentBold),
+  blue: (s: string) => style(s, S.blue),
+  cyan: (s: string) => style(s, S.cyan),
+  text: (s: string) => style(s, S.text),
+  bright: (s: string) => style(s, S.bright),
+  dim: (s: string) => style(s, S.dim),
+  faint: (s: string) => style(s, S.faint),
+  bold: (s: string) => style(s, S.bold),
+  italic: (s: string) => style(s, S.italic),
+  underline: (s: string) => style(s, S.underline),
+  border: (s: string) => style(s, S.border),
+  borderAccent: (s: string) => style(s, S.borderAccent),
+  green: (s: string) => style(s, S.green),
+  red: (s: string) => style(s, S.red),
+  yellow: (s: string) => style(s, S.yellow),
+  orange: (s: string) => style(s, S.orange),
+  user: (s: string) => style(s, S.user),
+};
+
+export const glyph = {
+  diamond: '◆',
+  pointer: '❯',
+  bullet: '•',
+  dot: '·',
+  check: '✓',
+  cross: '✗',
+  warn: '⚠',
+  think: '✦',
+  edit: '✎',
+  read: '◦',
+  run: '$',
+  map: '⬡',
+  arrow: '›',
+  ellipsis: '…',
+};

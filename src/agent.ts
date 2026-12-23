@@ -1,0 +1,495 @@
+/**
+ * Agent loop: stream an assistant reply, run any tool calls under the approval
+ * policy, feed results back, repeat until the model answers without tools.
+ */
+import { emptyUsage, addUsage, type Usage } from './usage.ts';
+import path from 'node:path';
+import type { Config } from './config.ts';
+import { TaskStore } from './tasks.ts';
+import { gitStatusSummary, type GitStatusSummary } from './gitinfo.ts';
+import { buildSystemPrompt } from './prompt.ts';
+import { streamChat, isAbortError, LlmError, type ChatMessage, type ToolCall } from './llm.ts';
+import { activeToolNames, activeToolSpecs, getTool, listSkills, parseToolArgs, toolsetNames } from './tools/registry.ts';
+import type { ToolDef, ToolPreview, ToolResult, ToolRuntime } from './tools/types.ts';
+
+export type ApprovalDecision =
+  | { type: 'yes' }
+  | { type: 'no' }
+  | { type: 'always' }
+  | { type: 'feedback'; text: string };
+
+export interface ApprovalRequest {
+  call: ToolCall;
+  def: ToolDef;
+  args: Record<string, unknown>;
+  preview: ToolPreview | null;
+  summary: string;
+}
+
+export interface AssistantInfo {
+  content: string;
+  reasoning: string;
+  usage: Partial<Usage>;
+  toolCalls: ToolCall[];
+  finishReason: string | null;
+  durationMs: number;
+  iteration: number;
+}
+
+export interface TurnHooks {
+  onReasoningDelta?: (delta: string) => void;
+  onContentDelta?: (delta: string) => void;
+  onAssistantMessage?: (info: AssistantInfo) => void;
+  onToolCall?: (call: ToolCall, def: ToolDef | undefined, args: Record<string, unknown> | null, parseError?: string) => void;
+  approve?: (req: ApprovalRequest) => Promise<ApprovalDecision>;
+  onToolStart?: (call: ToolCall, def: ToolDef, args: Record<string, unknown>) => void;
+  onToolEnd?: (call: ToolCall, def: ToolDef | undefined, result: ToolResult, args: Record<string, unknown> | null) => void;
+  onOutput?: (chunk: string) => void;
+  onIterationLimit?: (limit: number) => void;
+  /** Called when older chat messages are dropped or old tool outputs trimmed to stay within the context budget (task memory is kept). */
+  onCompacted?: (droppedMessages: number, estimatedTokens: number, trimmedToolResults: number) => void;
+}
+
+export interface TurnOutcome {
+  status: 'done' | 'cancelled' | 'limit' | 'error';
+  error?: string;
+}
+
+export interface SessionEdit {
+  before: string | null;
+  after: string;
+}
+
+const MAX_TOOL_RESULT_CHARS = 100_000;
+
+function capForModel(text: string): string {
+  if (text.length <= MAX_TOOL_RESULT_CHARS) return text;
+  const head = Math.floor(MAX_TOOL_RESULT_CHARS * 0.4);
+  const tail = MAX_TOOL_RESULT_CHARS - head - 80;
+  return `${text.slice(0, head)}\n… [${text.length - head - tail} characters omitted] …\n${text.slice(text.length - tail)}`;
+}
+
+export class Agent {
+  readonly config: Config;
+  readonly cwd: string;
+  /** Persistent task memory (.deepcode/tasks.json), injected into every request. */
+  readonly tasks: TaskStore;
+  messages: ChatMessage[] = [];
+  usage: Usage = emptyUsage();
+  turns = 0;
+  /** Tools the user chose to always allow for this session ("a"). */
+  sessionAllow = new Set<string>();
+  /** Files changed this session: first-seen content before, latest content after. */
+  edits = new Map<string, SessionEdit>();
+  private controller: AbortController | null = null;
+  readonly fetchImpl: typeof fetch | undefined;
+  /** Prompt tokens reported by the last API response (used to trigger context compaction). */
+  private lastPromptTokens = 0;
+  private compactedMessagesTotal = 0;
+  private currentNudge: string | undefined;
+  private gitCache: { at: number; value: GitStatusSummary | null } | null = null;
+  /** Toolsets whose schemas are sent to the model; "core" is always kept. */
+  private activeToolsets: Set<string>;
+
+  constructor(opts: { config: Config; cwd: string; fetchImpl?: typeof fetch }) {
+    this.config = opts.config;
+    this.cwd = opts.cwd;
+    this.tasks = new TaskStore(this.cwd);
+    this.fetchImpl = opts.fetchImpl;
+    this.activeToolsets = this.resolveToolsets(opts.config.toolsets ?? []);
+  }
+
+  get systemPrompt(): string {
+    return buildSystemPrompt(this.cwd, listSkills(), this.memoryBlock());
+  }
+
+  private editedFiles(): string[] {
+    return [...this.edits.keys()].map((abs) => path.relative(this.cwd, abs).split(path.sep).join('/'));
+  }
+
+  /** Git status, cached for a few seconds so it costs almost nothing per request. */
+  private gitStatus(): GitStatusSummary | null {
+    const now = Date.now();
+    if (this.gitCache && now - this.gitCache.at < 3000) return this.gitCache.value;
+    const value = gitStatusSummary(this.cwd);
+    this.gitCache = { at: now, value };
+    return value;
+  }
+
+  /** The code-rendered task-memory block injected into every request. */
+  memoryBlock(): string {
+    return this.tasks.memoryBlock({
+      compactedMessages: this.compactedMessagesTotal,
+      editedFiles: this.editedFiles(),
+      nudge: this.currentNudge,
+      git: this.gitStatus(),
+    });
+  }
+
+  /** Reset the conversation, usage, edit log and task memory (used by /clear). */
+  clear(): void {
+    this.messages = [];
+    this.usage = emptyUsage();
+    this.edits.clear();
+    this.turns = 0;
+    this.tasks.clear();
+    this.lastPromptTokens = 0;
+    this.compactedMessagesTotal = 0;
+    this.currentNudge = undefined;
+    this.gitCache = null;
+    this.activeToolsets = this.resolveToolsets(this.config.toolsets);
+  }
+
+  /** Normalise a toolset list into an active set: "core" always on, "all" expands, unknown names dropped. */
+  private resolveToolsets(names: string[]): Set<string> {
+    const known = toolsetNames();
+    const set = new Set<string>(['core']);
+    for (const n of names) {
+      if (n === 'all') for (const g of known) set.add(g);
+      else if (known.includes(n)) set.add(n);
+    }
+    return set;
+  }
+
+  /** A deterministic reminder for the model when it has not touched the task list yet this turn. */
+  private nudgeFor(iteration: number, usedTaskTool: boolean): string | undefined {
+    if (iteration === 0 || usedTaskTool) return undefined;
+    const st = this.tasks.getState();
+    if (st.tasks.length === 0) {
+      return 'Task memory reminder: no tasks recorded for this request yet. Call task_list { "action": "add", "goal": "<the user\'s request>", "titles": ["step 1", "step 2", ...] } now so the plan is stored before you continue.';
+    }
+    const hasActive = st.tasks.some((t) => t.status === 'in_progress');
+    const hasPending = st.tasks.some((t) => t.status === 'pending');
+    if (!hasActive && hasPending) {
+      const next = st.tasks.find((t) => t.status === 'pending');
+      return `Task memory reminder: mark the task you are working on with task_list { "action": "update", "id": "${next!.id}", "status": "in_progress" } (and mark finished ones "done") so progress is recorded.`;
+    }
+    return undefined;
+  }
+
+  /**
+   * Compaction: when the previous request's prompt tokens exceeded the context
+   * budget, drop the oldest whole user turns from the chat. The goal, task
+   * list, user requests and changed files stay in the system-prompt memory
+   * block, so nothing about the task is lost.
+   */
+  private compactIfNeeded(): { droppedMessages: number; droppedTokens: number; trimmedToolResults: number } {
+    const limit = this.config.contextTokens;
+    if (this.lastPromptTokens <= limit || this.messages.length < 3) return { droppedMessages: 0, droppedTokens: 0, trimmedToolResults: 0 };
+    const msgs = this.messages;
+    // 1) Drop whole older user turns: cut at the latest user-message boundary that is not the
+    //    first message and leaves the current user turn (at least user + reply) intact.
+    let cut = -1;
+    for (let i = msgs.length - 1; i >= 2; i--) {
+      if (msgs[i].role === 'user' && msgs.length - i >= 2) {
+        cut = i;
+        break;
+      }
+    }
+    const estimate = this.lastPromptTokens;
+    if (cut >= 2) {
+      const dropped = msgs.splice(0, cut);
+      this.compactedMessagesTotal += dropped.length;
+      this.lastPromptTokens = 0;
+      return { droppedMessages: dropped.length, droppedTokens: estimate, trimmedToolResults: 0 };
+    }
+    // 2) Still inside one long turn: trim older, large tool results (keep the last 4 intact).
+    const toolIdx = msgs.map((m, i) => (m.role === 'tool' ? i : -1)).filter((i) => i >= 0);
+    const keep = new Set(toolIdx.slice(-4));
+    let trimmed = 0;
+    for (const i of toolIdx) {
+      if (keep.has(i)) continue;
+      const m = msgs[i];
+      const content = typeof m.content === 'string' ? m.content : '';
+      if (content.length > 900) {
+        m.content = `${content.slice(0, 300)}\n… [${content.length - 300} characters of this older tool output were trimmed by deepcode to stay within the context budget; task memory is kept]`;
+        trimmed++;
+      }
+    }
+    if (trimmed > 0) {
+      this.lastPromptTokens = 0;
+      return { droppedMessages: 0, droppedTokens: estimate, trimmedToolResults: trimmed };
+    }
+    return { droppedMessages: 0, droppedTokens: 0, trimmedToolResults: 0 };
+  }
+
+  get busy(): boolean {
+    return this.controller !== null;
+  }
+
+  /** Cancel the current turn (Ctrl+C). Safe to call when idle. */
+  cancel(): void {
+    this.controller?.abort();
+  }
+
+  /** Strip reasoning traces from earlier assistant messages: they belong to the previous turn only. */
+  private stripOldReasoning(): void {
+    for (const m of this.messages) {
+      if (m.role === 'assistant' && m.reasoning_content) delete m.reasoning_content;
+    }
+  }
+
+  private makeRuntime(signal: AbortSignal, hooks: TurnHooks): ToolRuntime {
+    return {
+      cwd: this.cwd,
+      tasks: this.tasks,
+      signal,
+      onOutput: hooks.onOutput,
+      onFileEdited: (absPath, before, after) => {
+        const existing = this.edits.get(absPath);
+        if (existing) existing.after = after;
+        else this.edits.set(absPath, { before, after });
+      },
+      toolsetControl: {
+        active: () => [...this.activeToolsets],
+        activate: (names) => {
+          const before = new Set(activeToolNames(this.activeToolsets));
+          for (const n of names) this.activeToolsets.add(n);
+          return activeToolNames(this.activeToolsets).filter((n) => !before.has(n));
+        },
+      },
+    };
+  }
+
+  async runTurn(userInput: string, hooks: TurnHooks = {}): Promise<TurnOutcome> {
+    if (!this.config.apiKey) {
+      return { status: 'error', error: 'DEEPSEEK_API_KEY is not set.' };
+    }
+    if (this.controller) return { status: 'error', error: 'A turn is already running.' };
+
+    this.stripOldReasoning();
+    this.messages.push({ role: 'user', content: userInput });
+    // Task memory: remember the request; capture the first request as the goal automatically.
+    this.tasks.recordRequest(userInput);
+    if (!this.tasks.getState().goal.trim()) this.tasks.setGoal(userInput);
+    this.turns++;
+    let usedTaskTool = false;
+    const controller = new AbortController();
+    this.controller = controller;
+    const signal = controller.signal;
+    const rt = this.makeRuntime(signal, hooks);
+    const maxIter = this.config.maxIterations;
+
+    try {
+      for (let iteration = 0; iteration < maxIter; iteration++) {
+        if (signal.aborted) return { status: 'cancelled' };
+
+        // Refresh the deterministic reminder and compact the chat if the context budget was exceeded.
+        this.currentNudge = this.nudgeFor(iteration, usedTaskTool);
+        const compacted = this.compactIfNeeded();
+        if (compacted.droppedMessages > 0 || compacted.trimmedToolResults > 0) {
+          hooks.onCompacted?.(compacted.droppedMessages, compacted.droppedTokens, compacted.trimmedToolResults);
+        }
+
+        const startedAt = Date.now();
+        let res;
+        try {
+          res = await streamChat({
+            apiUrl: this.config.apiUrl,
+            apiKey: this.config.apiKey as string,
+            model: this.config.model,
+            messages: [{ role: 'system', content: this.systemPrompt }, ...this.messages],
+            tools: activeToolSpecs(this.activeToolsets),
+            thinking: this.config.thinking === 'enabled',
+            reasoningEffort: this.config.reasoningEffort,
+            maxTokens: this.config.maxTokens,
+            signal,
+            fetchImpl: this.fetchImpl,
+            onDelta: {
+              onReasoningDelta: hooks.onReasoningDelta,
+              onContentDelta: hooks.onContentDelta,
+            },
+          });
+        } catch (err) {
+          if (isAbortError(err) || signal.aborted) return { status: 'cancelled' };
+          if (err instanceof LlmError) return { status: 'error', error: err.message };
+          return { status: 'error', error: (err as Error).message ?? String(err) };
+        }
+        const durationMs = Date.now() - startedAt;
+        this.usage = addUsage(this.usage, res.usage);
+        if (typeof res.usage.prompt === 'number' && res.usage.prompt > 0) this.lastPromptTokens = res.usage.prompt;
+
+        const assistantMsg: ChatMessage = {
+          role: 'assistant',
+          content: res.content || (res.toolCalls.length ? null : ''),
+        };
+        if (res.toolCalls.length) assistantMsg.tool_calls = res.toolCalls;
+        if (this.config.thinking === 'enabled' && res.reasoning) assistantMsg.reasoning_content = res.reasoning;
+        this.messages.push(assistantMsg);
+
+        hooks.onAssistantMessage?.({
+          content: res.content,
+          reasoning: res.reasoning,
+          usage: res.usage,
+          toolCalls: res.toolCalls,
+          finishReason: res.finishReason,
+          durationMs,
+          iteration,
+        });
+
+        if (res.toolCalls.length === 0) {
+          return { status: 'done' };
+        }
+
+        const calls = res.toolCalls;
+        let ci = 0;
+
+        const finishCancelled = (fromIndex: number): TurnOutcome => {
+          for (let k = fromIndex; k < calls.length; k++) {
+            const c = calls[k];
+            if (this.messages[this.messages.length - 1]?.tool_call_id === c.id) continue;
+            this.messages.push({ role: 'tool', tool_call_id: c.id, content: 'Cancelled by the user before this tool ran.' });
+          }
+          return { status: 'cancelled' };
+        };
+
+        /** Execute a tool without approval; aborts propagate, other errors become results. */
+        const runOne = async (def: ToolDef, args: Record<string, unknown>): Promise<ToolResult> => {
+          try {
+            return await def.execute(args, rt);
+          } catch (err) {
+            if (isAbortError(err)) throw err;
+            const msg = (err as Error).message ?? String(err);
+            return { content: `Error: ${msg}`, display: `${def.name} failed · ${msg.split('\n')[0].slice(0, 90)}`, ok: false };
+          }
+        };
+
+        const recordResult = (call: ToolCall, def: ToolDef | undefined, args: Record<string, unknown> | null, result: ToolResult): void => {
+          this.messages.push({ role: 'tool', tool_call_id: call.id, content: capForModel(result.content) });
+          hooks.onToolEnd?.(call, def, result, args);
+        };
+
+        while (ci < calls.length) {
+          if (signal.aborted) return finishCancelled(ci);
+          const call = calls[ci];
+
+          const def = getTool(call.function.name);
+          let args: Record<string, unknown> | null = null;
+          let parseError: string | undefined;
+          try {
+            args = parseToolArgs(call.function.arguments);
+          } catch (e) {
+            parseError = (e as Error).message;
+          }
+          hooks.onToolCall?.(call, def, args, parseError);
+
+          if (parseError || !args) {
+            recordResult(call, def, null, { content: `Error: ${parseError ?? 'could not parse arguments'}`, display: `${call.function.name} · invalid arguments`, ok: false });
+            ci++;
+            continue;
+          }
+          if (!def) {
+            recordResult(call, undefined, args, { content: `Error: unknown tool "${call.function.name}". Available tools: ${activeToolNames(this.activeToolsets).join(', ')}. Call load_tools to make more toolsets available.`, display: `unknown tool ${call.function.name}`, ok: false });
+            ci++;
+            continue;
+          }
+
+          // Independent read-only tools run concurrently; everything else runs
+          // serially (confirm tools also need approval, one at a time).
+          if (def.kind === 'read' && !def.confirm) {
+            const wave: Array<{ call: ToolCall; def: ToolDef; args: Record<string, unknown> }> = [];
+            while (ci < calls.length) {
+              const c = calls[ci];
+              const d = getTool(c.function.name);
+              let a: Record<string, unknown> | null = null;
+              let pe: string | undefined;
+              try {
+                a = parseToolArgs(c.function.arguments);
+              } catch (e) {
+                pe = (e as Error).message;
+              }
+              if (d && d.kind === 'read' && !d.confirm && !pe && a) {
+                hooks.onToolCall?.(c, d, a, undefined);
+                wave.push({ call: c, def: d, args: a });
+                ci++;
+              } else {
+                break;
+              }
+            }
+            for (const w of wave) hooks.onToolStart?.(w.call, w.def, w.args);
+            let results: ToolResult[];
+            try {
+              results = await Promise.all(wave.map((w) => runOne(w.def, w.args)));
+            } catch {
+              // Aborted mid-wave: every tool_call id must still get a result message.
+              for (const w of wave) recordResult(w.call, w.def, w.args, { content: 'Cancelled by the user.', display: `${w.def.name} cancelled`, ok: false });
+              return finishCancelled(ci);
+            }
+            wave.forEach((w, idx) => recordResult(w.call, w.def, w.args, results[idx]));
+            continue;
+          }
+
+          if (def.confirm && !this.config.autoApprove && !this.sessionAllow.has(def.name)) {
+            let preview: ToolPreview | null = null;
+            try {
+              preview = def.preview ? await def.preview(args, rt) : null;
+            } catch (e) {
+              const msg = (e as Error).message ?? String(e);
+              recordResult(call, def, args, { content: `Error: ${msg}`, display: `${def.name} failed · ${msg.split('\n')[0].slice(0, 80)}`, ok: false });
+              ci++;
+              continue;
+            }
+            if (preview?.noop) {
+              recordResult(call, def, args, { content: preview.noop, display: `${def.name} · ${preview.noop.slice(0, 80)}`, ok: true });
+              ci++;
+              continue;
+            }
+            let decision: ApprovalDecision;
+            try {
+              decision = hooks.approve
+                ? await hooks.approve({ call, def, args, preview, summary: def.summarize(args) })
+                : { type: 'no' };
+            } catch (err) {
+              if (isAbortError(err) || signal.aborted) return finishCancelled(ci);
+              throw err;
+            }
+            if (signal.aborted) return finishCancelled(ci);
+            if (decision.type === 'no') {
+              recordResult(call, def, args, {
+                content: 'The user rejected this tool call. Do not repeat it unchanged; ask how they want to proceed or try a different approach.',
+                display: 'rejected by user',
+                ok: false,
+              });
+              ci++;
+              continue;
+            }
+            if (decision.type === 'feedback') {
+              const text = decision.text.trim();
+              recordResult(call, def, args, {
+                content: `The user rejected this tool call and gave this feedback: "${text}". Adjust the approach accordingly; do not repeat the same call unchanged.`,
+                display: `rejected with feedback: ${text.slice(0, 100)}`,
+                ok: false,
+              });
+              ci++;
+              continue;
+            }
+            if (decision.type === 'always') this.sessionAllow.add(def.name);
+          }
+
+          hooks.onToolStart?.(call, def, args);
+          let result: ToolResult;
+          try {
+            result = await runOne(def, args);
+          } catch (err) {
+            if (isAbortError(err) || signal.aborted) return finishCancelled(ci);
+            throw err;
+          }
+          if (signal.aborted) {
+            recordResult(call, def, args, { content: 'Cancelled by the user.', display: `${def.name} cancelled`, ok: false });
+            return finishCancelled(ci + 1);
+          }
+          if (def.name === 'task_list' && result.ok !== false) {
+            usedTaskTool = true;
+            this.currentNudge = undefined;
+          }
+          recordResult(call, def, args, result);
+          ci++;
+        }
+      }
+      hooks.onIterationLimit?.(maxIter);
+      return { status: 'limit' };
+    } finally {
+      if (this.controller === controller) this.controller = null;
+    }
+  }
+}
