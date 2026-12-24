@@ -41,7 +41,8 @@ export class InputHistory {
     if (this.items.length > this.max) this.items.splice(0, this.items.length - this.max);
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.appendFileSync(this.file, JSON.stringify(t) + '\n', 'utf8');
+      // Prompts can hold private text: readable by this user only (POSIX; Windows profiles are private already).
+      fs.appendFileSync(this.file, JSON.stringify(t) + '\n', { encoding: 'utf8', mode: 0o600 });
     } catch {
       // history persistence is best-effort
     }

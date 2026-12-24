@@ -4,7 +4,7 @@
  *   terraform_guide, pulumi_guide  — infrastructure-as-code references
  *   kubernetes_guide, kubectl_cli  — Kubernetes reference and a kubectl runner (approval required)
  */
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { runCli } from '../proc.ts';
 import { ToolError, type ToolDef } from './types.ts';
 
 interface Topic {
@@ -344,21 +344,6 @@ function quoteArg(a: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`;
 }
 
-function killTree(child: ChildProcess): void {
-  if (child.pid === undefined) return;
-  try {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    else child.kill('SIGKILL');
-  } catch {
-    // ignore
-  }
-  try {
-    child.kill();
-  } catch {
-    // ignore
-  }
-}
-
 interface KubectlArgs {
   args: string[];
   timeout_ms?: number;
@@ -385,62 +370,6 @@ export const kubectlCliTool: ToolDef<KubectlArgs> = {
   },
   async execute(args, rt) {
     if (!Array.isArray(args.args) || args.args.some((x) => typeof x !== 'string')) throw new ToolError('args must be an array of strings.');
-    const argv = args.args;
-    const timeoutMs = Math.max(2000, Math.min(300_000, Math.floor(Number(args.timeout_ms) || 90_000)));
-    const started = Date.now();
-    return await new Promise((resolve, reject) => {
-      let child: ChildProcess;
-      try {
-        child = spawn('kubectl', argv, { cwd: rt.cwd, env: process.env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      } catch (e) {
-        reject(new ToolError(`Failed to start kubectl: ${(e as Error).message}.`));
-        return;
-      }
-      let output = '';
-      let settled = false;
-      const append = (d: string): void => {
-        if (output.length < 500_000) output += d;
-        rt.onOutput?.(d);
-      };
-      child.stdout?.setEncoding('utf8');
-      child.stderr?.setEncoding('utf8');
-      child.stdout?.on('data', append);
-      child.stderr?.on('data', append);
-      let timedOut = false;
-      let cancelled = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        killTree(child);
-      }, timeoutMs);
-      const onAbort = (): void => {
-        cancelled = true;
-        killTree(child);
-      };
-      if (rt.signal?.aborted) onAbort();
-      else rt.signal?.addEventListener('abort', onAbort, { once: true });
-      child.on('error', (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        rt.signal?.removeEventListener('abort', onAbort);
-        const e = err as NodeJS.ErrnoException;
-        if (e.code === 'ENOENT') reject(new ToolError('kubectl is not installed or not on PATH. Install kubectl (https://kubernetes.io/docs/tasks/tools/) and configure a kubeconfig context; use kubernetes_guide meanwhile.'));
-        else reject(new ToolError(`Failed to start kubectl: ${err.message}`));
-      });
-      child.on('close', (code, sig) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        rt.signal?.removeEventListener('abort', onAbort);
-        const ms = Date.now() - started;
-        const notes = [timedOut ? `timed out after ${ms}ms` : '', cancelled ? 'cancelled by user' : ''].filter(Boolean);
-        const body = output.trim() === '' ? '(no output)' : output.replace(/\s+$/, '').slice(0, 60_000);
-        resolve({
-          content: `[${[code === null ? `exit ${sig ?? '?'}` : `exit code ${code}`, `${ms}ms`, ...notes].join(' · ')}]\n${body}`,
-          display: `kubectl ${argv.slice(0, 4).join(' ')} · exit ${code ?? sig ?? '?'}`,
-          ok: code === 0 && !timedOut && !cancelled,
-        });
-      });
-    });
+    return runCli('kubectl', 'kubectl', args.args, args.timeout_ms, rt, 'kubectl is not installed or not on PATH. Install kubectl (https://kubernetes.io/docs/tasks/tools/) and configure a kubeconfig context; use kubernetes_guide meanwhile.');
   },
 };

@@ -4,7 +4,7 @@
  *   cloud_cli   — run the local aws / az / gcloud CLI with an argument array
  *                 (no shell; asks for approval first)
  */
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { runCli } from '../proc.ts';
 import { ToolError, type ToolDef } from './types.ts';
 
 type Provider = 'aws' | 'azure' | 'gcp';
@@ -282,21 +282,6 @@ function quoteArg(a: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`;
 }
 
-function killTree(child: ChildProcess): void {
-  if (child.pid === undefined) return;
-  try {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    else child.kill('SIGKILL');
-  } catch {
-    // ignore
-  }
-  try {
-    child.kill();
-  } catch {
-    // ignore
-  }
-}
-
 const INSTALL_HINT: Record<Provider, string> = {
   aws: 'Install the AWS CLI v2 (https://docs.aws.amazon.com/cli/) and configure a profile (aws configure sso).',
   azure: 'Install the Azure CLI (https://learn.microsoft.com/cli/azure/install-azure-cli) and run az login.',
@@ -337,63 +322,6 @@ export const cloudCliTool: ToolDef<CloudCliArgs> = {
     if (!PROVIDERS.includes(provider)) throw new ToolError('provider must be one of: aws, azure, gcp.');
     if (!Array.isArray(args.args) || args.args.some((x) => typeof x !== 'string')) throw new ToolError('args must be an array of strings.');
     const bin = BIN[provider];
-    const argv = args.args;
-    const timeoutMs = Math.max(2000, Math.min(300_000, Math.floor(Number(args.timeout_ms) || 90_000)));
-    const started = Date.now();
-    return await new Promise((resolve, reject) => {
-      let child: ChildProcess;
-      try {
-        child = spawn(bin, argv, { cwd: rt.cwd, env: process.env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      } catch (e) {
-        reject(new ToolError(`Failed to start ${bin}: ${(e as Error).message}. ${INSTALL_HINT[provider]}`));
-        return;
-      }
-      let output = '';
-      let settled = false;
-      const append = (d: string): void => {
-        if (output.length < 500_000) output += d;
-        rt.onOutput?.(d);
-      };
-      child.stdout?.setEncoding('utf8');
-      child.stderr?.setEncoding('utf8');
-      child.stdout?.on('data', append);
-      child.stderr?.on('data', append);
-      let timedOut = false;
-      let cancelled = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        killTree(child);
-      }, timeoutMs);
-      const onAbort = (): void => {
-        cancelled = true;
-        killTree(child);
-      };
-      if (rt.signal?.aborted) onAbort();
-      else rt.signal?.addEventListener('abort', onAbort, { once: true });
-      child.on('error', (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        rt.signal?.removeEventListener('abort', onAbort);
-        const e = err as NodeJS.ErrnoException;
-        if (e.code === 'ENOENT') reject(new ToolError(`The ${bin} CLI is not installed or not on PATH. ${INSTALL_HINT[provider]} Meanwhile use cloud_guide for reference.`));
-        else reject(new ToolError(`Failed to start ${bin}: ${err.message}`));
-      });
-      child.on('close', (code, sig) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        rt.signal?.removeEventListener('abort', onAbort);
-        const ms = Date.now() - started;
-        const notes = [timedOut ? `timed out after ${ms}ms` : '', cancelled ? 'cancelled by user' : ''].filter(Boolean);
-        const body = output.trim() === '' ? '(no output)' : output.replace(/\s+$/, '').slice(0, 60_000);
-        const content = `[${[code === null ? `exit ${sig ?? '?'}` : `exit code ${code}`, `${ms}ms`, ...notes].join(' · ')}]\n${body}`;
-        resolve({
-          content,
-          display: `cloud_cli ${provider} ${argv.slice(0, 3).join(' ')} · exit ${code ?? sig ?? '?'}`,
-          ok: code === 0 && !timedOut && !cancelled,
-        });
-      });
-    });
+    return runCli(`cloud_cli ${provider}`, bin, args.args, args.timeout_ms, rt, `The ${bin} CLI is not installed or not on PATH${process.platform === 'win32' ? ' as an .exe file' : ''}. ${INSTALL_HINT[provider]} Meanwhile use cloud_guide for reference.`);
   },
 };

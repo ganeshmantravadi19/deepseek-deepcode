@@ -1,2 +1,5 @@
+# Text is stored and checked out with LF, so install.sh and the published files are the same on every system.
+* text=auto eol=lf
+*.ps1 text eol=crlf
 # Sample documents must be stored byte for byte.
 tests/fixtures/* binary

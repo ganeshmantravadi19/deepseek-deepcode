@@ -29,6 +29,8 @@ export interface Config {
   toolsets: string[];
   prices: Prices;
   historyFile: string;
+  /** A request that receives no data for this long is treated as lost. */
+  idleTimeoutMs?: number;
   /** Skip approval prompts for writes and shell commands (for scripts/tests). */
   autoApprove: boolean;
 }
@@ -46,8 +48,13 @@ function parseToolsets(value: string | undefined): string[] {
   return names.length ? names : ['core', 'plugins'];
 }
 
+/** deepcode's own folder: history, user plugins, user instructions and trusted projects. */
+export function deepcodeHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.DEEPCODE_HOME?.trim() ? path.resolve(env.DEEPCODE_HOME.trim()) : path.join(os.homedir(), '.deepcode');
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): Config {
-  const home = env.DEEPCODE_HOME?.trim() || path.join(os.homedir(), '.deepcode');
+  const home = deepcodeHome(env);
   return {
     cwd,
     apiKey: env.DEEPSEEK_API_KEY?.trim() || undefined,
@@ -65,6 +72,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
       output: num(env.DEEPCODE_PRICE_OUTPUT, 0.42),
     },
     historyFile: path.join(home, 'history.jsonl'),
+    idleTimeoutMs: Math.max(5, num(env.DEEPCODE_TIMEOUT, 120)) * 1000,
     autoApprove: env.DEEPCODE_AUTO_APPROVE === '1' || env.DEEPCODE_AUTO_APPROVE === 'true',
   };
 }

@@ -91,6 +91,18 @@ export class KeyParser {
     this.pasting = null;
   }
 
+  /** True when an Escape key press is waiting to see whether it starts a longer sequence. */
+  get escapePending(): boolean {
+    return this.pasting === null && this.buf === '\x1b';
+  }
+
+  /** Report a waiting Escape as a key of its own. */
+  flushEscape(): Key[] {
+    if (!this.escapePending) return [];
+    this.buf = '';
+    return [{ type: 'escape' }];
+  }
+
   feed(chunk: string): Key[] {
     this.buf += chunk;
     const keys: Key[] = [];
@@ -166,6 +178,7 @@ export class Terminal {
   private handler: ((key: Key) => void) | null = null;
   private dataListener: ((chunk: string) => void) | null = null;
   private started = false;
+  private escapeTimer: NodeJS.Timeout | undefined;
 
   constructor() {
     this.out = process.stdout;
@@ -200,7 +213,9 @@ export class Terminal {
     process.stdin.resume();
     process.stdin.setEncoding('utf8');
     this.dataListener = (chunk: string) => {
+      clearTimeout(this.escapeTimer);
       for (const k of this.parser.feed(chunk)) this.handler?.(k);
+      if (this.parser.escapePending) this.escapeTimer = setTimeout(() => this.parser.flushEscape().forEach((k) => this.handler?.(k)), 60);
     };
     process.stdin.on('data', this.dataListener);
     this.out.write('\x1b[?2004h'); // bracketed paste
@@ -209,6 +224,7 @@ export class Terminal {
   stop(): void {
     if (!this.isTTY || !this.started) return;
     this.started = false;
+    clearTimeout(this.escapeTimer);
     this.out.write('\x1b[?2004l\x1b[0m\x1b[?25h');
     if (this.dataListener) process.stdin.off('data', this.dataListener);
     try {

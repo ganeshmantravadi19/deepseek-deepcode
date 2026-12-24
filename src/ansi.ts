@@ -70,6 +70,26 @@ export function style(text: string, s: Style): string {
   return `\x1b[${code}m${text}${RESET}`;
 }
 
+/**
+ * Make text from the model, files, commands or the web safe to print: every character that could
+ * move the cursor, hide text or reorder it is shown as a visible mark. Tabs and line breaks stay.
+ */
+export function visibleText(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/\r\n/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{e0000}-\u{e007f}]/gu, (c) => {
+    const cp = c.codePointAt(0)!;
+    if (cp < 0x20) return String.fromCharCode(0x2400 + cp);
+    if (cp === 0x7f) return '\u2421';
+    return `<U+${cp.toString(16).toUpperCase().padStart(4, '0')}>`;
+  });
+}
+
+/** visibleText for output of programs: colour and cursor codes are removed first, as they are normal there. */
+export function plainOutput(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return visibleText(text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ''));
+}
+
 const WORD = /^[0-9A-Za-z_]/;
 
 // ---------------------------------------------------------------------------

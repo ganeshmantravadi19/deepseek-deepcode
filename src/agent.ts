@@ -8,7 +8,7 @@ import type { Config } from './config.ts';
 import { TaskStore } from './tasks.ts';
 import { gitStatusSummary, type GitStatusSummary } from './gitinfo.ts';
 import { buildSystemPrompt } from './prompt.ts';
-import { streamChat, isAbortError, LlmError, type ChatMessage, type ToolCall } from './llm.ts';
+import { defaultFlags, streamChat, isAbortError, LlmError, type ChatMessage, type ToolCall } from './llm.ts';
 import { activeToolNames, activeToolSpecs, getTool, listSkills, parseToolArgs, toolsetNames } from './tools/registry.ts';
 import type { ToolDef, ToolPreview, ToolResult, ToolRuntime } from './tools/types.ts';
 
@@ -51,8 +51,11 @@ export interface TurnHooks {
 }
 
 export interface TurnOutcome {
-  status: 'done' | 'cancelled' | 'limit' | 'error';
+  /** 'incomplete': the reply was cut off or withheld; its text, if any, is partial. */
+  status: 'done' | 'cancelled' | 'limit' | 'incomplete' | 'error';
   error?: string;
+  /** Why the model's last reply ended, as reported by the API. */
+  finishReason?: string | null;
 }
 
 export interface SessionEdit {
@@ -86,6 +89,7 @@ export class Agent {
   /** Prompt tokens reported by the last API response (used to trigger context compaction). */
   private lastPromptTokens = 0;
   private compactedMessagesTotal = 0;
+  private readonly bodyFlags = defaultFlags();
   private currentNudge: string | undefined;
   private gitCache: { at: number; value: GitStatusSummary | null } | null = null;
   /** Toolsets whose schemas are sent to the model; "core" is always kept. */
@@ -187,6 +191,11 @@ export class Agent {
       }
     }
     const estimate = this.lastPromptTokens;
+    if (cut >= 2 && msgs[msgs.length - 1].role === 'user') {
+      // A new request has just been added. Keep the turn before it only if that fits the budget.
+      const share = (from: number): number => msgs.slice(from).reduce((n, m) => n + JSON.stringify(m).length, 0) / Math.max(1, JSON.stringify(msgs).length);
+      if (estimate * share(cut) > limit) cut = msgs.length - 1;
+    }
     if (cut >= 2) {
       const dropped = msgs.splice(0, cut);
       this.compactedMessagesTotal += dropped.length;
@@ -222,13 +231,6 @@ export class Agent {
     this.controller?.abort();
   }
 
-  /** Strip reasoning traces from earlier assistant messages: they belong to the previous turn only. */
-  private stripOldReasoning(): void {
-    for (const m of this.messages) {
-      if (m.role === 'assistant' && m.reasoning_content) delete m.reasoning_content;
-    }
-  }
-
   private makeRuntime(signal: AbortSignal, hooks: TurnHooks): ToolRuntime {
     return {
       cwd: this.cwd,
@@ -251,17 +253,20 @@ export class Agent {
     };
   }
 
-  async runTurn(userInput: string, hooks: TurnHooks = {}): Promise<TurnOutcome> {
+  /** `newGoal`: this request stands on its own (one-shot runs), so an earlier goal in this folder does not apply. */
+  async runTurn(userInput: string, hooks: TurnHooks = {}, opts: { newGoal?: boolean } = {}): Promise<TurnOutcome> {
     if (!this.config.apiKey) {
       return { status: 'error', error: 'DEEPSEEK_API_KEY is not set.' };
     }
     if (this.controller) return { status: 'error', error: 'A turn is already running.' };
 
-    this.stripOldReasoning();
     this.messages.push({ role: 'user', content: userInput });
     // Task memory: remember the request; capture the first request as the goal automatically.
-    this.tasks.recordRequest(userInput);
-    if (!this.tasks.getState().goal.trim()) this.tasks.setGoal(userInput);
+    if (opts.newGoal) this.tasks.startRequest(userInput);
+    else {
+      this.tasks.recordRequest(userInput);
+      if (!this.tasks.getState().goal.trim()) this.tasks.setGoal(userInput);
+    }
     this.turns++;
     let usedTaskTool = false;
     const controller = new AbortController();
@@ -294,6 +299,8 @@ export class Agent {
             reasoningEffort: this.config.reasoningEffort,
             maxTokens: this.config.maxTokens,
             signal,
+            flags: this.bodyFlags,
+            idleTimeoutMs: this.config.idleTimeoutMs,
             fetchImpl: this.fetchImpl,
             onDelta: {
               onReasoningDelta: hooks.onReasoningDelta,
@@ -328,7 +335,15 @@ export class Agent {
         });
 
         if (res.toolCalls.length === 0) {
-          return { status: 'done' };
+          const reason = res.finishReason;
+          if (reason === null || reason === 'stop' || reason === 'tool_calls') return { status: 'done', finishReason: reason };
+          const why =
+            reason === 'length'
+              ? `The reply was cut off at the limit of ${this.config.maxTokens} output tokens (DEEPCODE_MAX_TOKENS) or the model's context size.`
+              : reason === 'content_filter'
+                ? 'The reply was withheld or cut by the API\'s content filter.'
+                : `The API ended the reply early (${reason}).`;
+          return { status: 'incomplete', error: why, finishReason: reason };
         }
 
         const calls = res.toolCalls;
@@ -373,6 +388,12 @@ export class Agent {
           }
           hooks.onToolCall?.(call, def, args, parseError);
 
+          if (res.finishReason === 'length') {
+            // The arguments may be missing their end, so running them could do something else than intended.
+            recordResult(call, def, args, { content: 'Error: your reply hit the output limit before this tool call was complete, so it was not run. Use smaller steps, for example write a long file in parts.', display: `${call.function.name} · not run, the reply was cut off`, ok: false });
+            ci++;
+            continue;
+          }
           if (parseError || !args) {
             recordResult(call, def, null, { content: `Error: ${parseError ?? 'could not parse arguments'}`, display: `${call.function.name} · invalid arguments`, ok: false });
             ci++;
@@ -487,7 +508,7 @@ export class Agent {
         }
       }
       hooks.onIterationLimit?.(maxIter);
-      return { status: 'limit' };
+      return { status: 'limit', error: `Stopped after ${maxIter} model steps without a final answer (DEEPCODE_MAX_ITERATIONS).` };
     } finally {
       if (this.controller === controller) this.controller = null;
     }

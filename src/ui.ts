@@ -8,6 +8,7 @@ import {
   stringWidth,
   style,
   truncateAnsi,
+  visibleText,
   wrapAnsi,
   type Style,
 } from './ansi.ts';
@@ -15,7 +16,7 @@ import { palette, glyph, S } from './theme.ts';
 import type { DiffRow } from './diff.ts';
 import type { ToolPreview, ToolResult } from './tools/types.ts';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.0.1';
 export const THINK_TAIL_LINES = 6;
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -36,7 +37,7 @@ function hBorder(
   borderStyle: Style,
 ): string {
   const inner = Math.max(0, total - 2);
-  let labelStr = label ? ` ${label} ` : '';
+  let labelStr = label ? ` ${visibleText(label).replace(/\s+/g, ' ')} ` : '';
   let rightStr = rightText ? ` ${rightText} ` : '';
   const rW = rightStr ? stringWidth(rightStr) + 1 : 0;
   let need = (labelStr ? stringWidth(labelStr) + 1 : 0) + rW;
@@ -89,8 +90,8 @@ export function bannerLines(info: BannerInfo): string[] {
   const out: string[] = [];
   out.push(hBorder(total, '╭', '╮', `${glyph.diamond} deepcode v${VERSION}`, { fg: palette.brand, bold: true }, '', {}, border));
 
-  const line1 = `${style(info.model, { fg: palette.accent, bold: true })}${DIM_SEP()}${style(`thinking ${info.thinking}`, { fg: palette.dim })}${DIM_SEP()}${style('DeepSeek', { fg: palette.dim })}`;
-  const cwdText = truncateAnsi(info.cwd, Math.max(10, innerW - 2));
+  const line1 = `${style(visibleText(info.model), { fg: palette.accent, bold: true })}${DIM_SEP()}${style(`thinking ${info.thinking}`, { fg: palette.dim })}${DIM_SEP()}${style('DeepSeek', { fg: palette.dim })}`;
+  const cwdText = truncateAnsi(visibleText(info.cwd), Math.max(10, innerW - 2));
   const line2 = style(cwdText, { fg: palette.text });
   const line3 =
     (info.approveMode === 'auto'
@@ -122,7 +123,7 @@ export function statusLine(opts: {
   edits: number;
   tasks?: { done: number; total: number };
 }): string {
-  const parts: string[] = [style(opts.model, { fg: palette.accent })];
+  const parts: string[] = [style(visibleText(opts.model), { fg: palette.accent })];
   parts.push(style(`thinking ${opts.thinking}`, { fg: palette.dim }));
   if (opts.tokens > 0) {
     parts.push(style(`${fmtTokensShort(opts.tokens)} tok`, { fg: palette.dim }));
@@ -153,7 +154,7 @@ export function userLines(text: string, width: number): string[] {
   const prompt = style(`${glyph.pointer} `, { fg: palette.brand, bold: true });
   const cont = '  ';
   const out: string[] = [];
-  const logical = text.split('\n');
+  const logical = visibleText(text).split('\n');
   logical.forEach((line, li) => {
     const wrapped = line === '' ? [''] : wrapAnsi(style(line, { fg: palette.bright }), Math.max(10, width - 2));
     wrapped.forEach((w, k) => {
@@ -181,7 +182,7 @@ export function spinnerLine(frame: string, label: string, elapsedMs: number, ext
 // ---------------------------------------------------------------------------
 
 function thinkingContentLines(text: string, innerW: number, dimItalic = true): string[] {
-  const trimmed = text.replace(/\s+$/, '');
+  const trimmed = visibleText(text).replace(/\s+$/, '');
   if (!trimmed) return [];
   const base: Style = dimItalic ? { fg: palette.dim, italic: true } : {};
   const rows: string[] = [];
@@ -261,13 +262,17 @@ export function diffRowStrings(rows: DiffRow[], innerW: number): string[] {
     const oldS = r.oldNo != null ? String(r.oldNo).padStart(ow) : ' '.repeat(ow);
     const newS = r.newNo != null ? String(r.newNo).padStart(nw) : ' '.repeat(nw);
     const gutter = style(` ${oldS} ${newS} `, { fg: palette.faint });
-    if (r.kind === 'del') {
-      out.push(gutter + style('-', { fg: palette.red, bold: true }) + style(' ' + r.text, { fg: '#fecaca', bg: palette.redBg }));
-    } else if (r.kind === 'add') {
-      out.push(gutter + style('+', { fg: palette.green, bold: true }) + style(' ' + r.text, { fg: '#bbf7d0', bg: palette.greenBg }));
-    } else {
-      out.push(gutter + ' ' + style(r.text, { fg: palette.dim }));
+    const text = visibleText(r.text).replace(/\t/g, '  ');
+    if (r.kind === 'eq') {
+      out.push(gutter + '  ' + style(text, { fg: palette.dim }));
+      continue;
     }
+    // Changed lines are wrapped, never cut: the user approves all of the text.
+    const [mark, colour, look] = r.kind === 'del' ? ['-', palette.red, { fg: '#fecaca', bg: palette.redBg }] : ['+', palette.green, { fg: '#bbf7d0', bg: palette.greenBg }];
+    const room = Math.max(8, innerW - ow - nw - 5);
+    wrapAnsi(style(text, look), room).forEach((part, k) => {
+      out.push((k ? ' '.repeat(ow + nw + 3) + style('↪', { fg: palette.faint }) : gutter + style(mark, { fg: colour, bold: true })) + style(' ', look) + part);
+    });
   }
   return out.map((l) => truncateAnsi(l, innerW));
 }
@@ -309,7 +314,7 @@ export function commandCardLines(command: string, width: number, title = 'run_co
   out.push(hBorder(total, '╭', '╮', `$ ${title}`, { fg: palette.brand, bold: true }, '', {}, border));
   const maxCmdW = Math.max(10, innerW - 2);
   const rows: string[] = [];
-  for (const logical of command.replace(/\t/g, '  ').split('\n')) {
+  for (const logical of visibleText(command).replace(/\t/g, '  ').split('\n')) {
     const wrapped = wrapAnsi(style(logical, { fg: palette.bright, bold: true }), maxCmdW);
     wrapped.forEach((w, k) => rows.push((k === 0 ? style('$ ', { fg: palette.brand, bold: true }) : '  ') + w));
   }
@@ -332,28 +337,9 @@ export function approvalLine(defName: string, kind: 'diff' | 'command' | 'note')
   return '  ' + style(question, { fg: palette.bright, bold: true }) + '  ' + options.join('  ') + '  ' + style(glyph.pointer + ' ', { fg: palette.accent, bold: true });
 }
 
-export function toolIcon(defName: string): string {
-  switch (defName) {
-    case 'read_file':
-    case 'list_dir':
-    case 'search_files':
-      return glyph.read;
-    case 'edit_file':
-    case 'write_file':
-      return glyph.edit;
-    case 'run_command':
-      return '$';
-    case 'task_list':
-      return '☑';
-    default:
-      return glyph.bullet;
-  }
-}
-
 /** Final one-line result for a finished tool call. */
 export function toolEndLine(defName: string, result: ToolResult): string {
-  const display = result.display ?? defName;
-  const ok = result.ok !== false;
+  const display = visibleText(result.display ?? defName).replace(/\s+/g, ' ');
   if (result.ok === false) {
     const warn = /cancelled|timed out/i.test(display);
     return '  ' + style(warn ? glyph.warn + ' ' : glyph.cross + ' ', { fg: warn ? palette.yellow : palette.red, bold: true }) + style(display, { fg: warn ? palette.yellow : palette.red });
@@ -384,7 +370,7 @@ export function helpLines(width: number): string[] {
     k('/diff', 'show every file change made this session'),
     k('/thinking [mode]', 'cycle or set: collapse · keep · quiet'),
     k('/cost', 'session token and cost breakdown'),
-    k('/plugins', 'list plugins; enable <name> · disable <name> · reload'),
+    k('/plugins', 'list plugins; enable <name> · disable <name> · trust (load the plugins this project brings) · reload'),
     k('/exit', 'quit (Ctrl+D or double Ctrl+C also quit)'),
     '',
     style('Keys', { fg: palette.accent, bold: true }),
@@ -440,7 +426,7 @@ export function errorLines(message: string, width: number): string[] {
   const innerW = total - 4;
   const border: Style = { fg: palette.red };
   const out: string[] = [hBorder(total, '╭', '╮', `${glyph.cross} error`, { fg: palette.red, bold: true }, '', {}, border)];
-  for (const raw of message.replace(/\r/g, '').split('\n')) {
+  for (const raw of visibleText(message.replace(/\r/g, '')).split('\n')) {
     for (const w of wrapAnsi(raw, innerW)) out.push(boxRow(style(w, { fg: '#fecaca' }), innerW, border));
   }
   out.push(style('╰' + '─'.repeat(total - 2) + '╯', border));
@@ -475,12 +461,12 @@ export function previewToDiffCard(p: ToolPreview, width: number): string[] {
       isNewFile: p.isNewFile,
     });
   }
-  if (p.kind === 'note' && p.body) {
+  if (p.kind === 'note') {
     const total = Math.max(40, width);
     const innerW = total - 4;
     const border: Style = { fg: palette.border };
     const out = [hBorder(total, '╭', '╮', `${glyph.edit} ${p.title}`, { fg: palette.accent, bold: true }, '', {}, border)];
-    for (const w of wrapAnsi(p.body, innerW)) out.push(boxRow(w, innerW, border));
+    for (const w of visibleText(p.body || '(no details given by this tool)').replace(/\t/g, '  ').split('\n').flatMap((l) => wrapAnsi(l, innerW))) out.push(boxRow(w, innerW, border));
     out.push(style('╰' + '─'.repeat(total - 2) + '╯', border));
     return out;
   }

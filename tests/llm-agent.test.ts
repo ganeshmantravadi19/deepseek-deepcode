@@ -13,7 +13,7 @@ const enc = new TextEncoder();
 function sse(chunks: Array<unknown | string>, status = 200): Response {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      for (const c of chunks) {
+      for (const c of [...chunks, '[DONE]']) {
         const payload = typeof c === 'string' ? c : JSON.stringify(c);
         controller.enqueue(enc.encode(`data: ${payload}\n\n`));
       }
@@ -166,13 +166,9 @@ test('agent: content-only turn records messages and usage', async () => {
   assert.ok(toolNames.includes('read_file') && toolNames.includes('edit_file') && toolNames.includes('load_tools'), 'core tools + load_tools are always sent');
   assert.ok(!toolNames.includes('web_search'), 'non-core toolsets are not sent by default');
 
-  // Next user turn: old reasoning is stripped; user message is appended.
-  const second = scriptedFetch([sse([{ choices: [{ delta: { content: 'Again' } }] }])]);
-  agent.fetchImpl; // (fetchImpl is fixed per agent; build a new agent sharing nothing)
-  void second;
 });
 
-test('agent: reasoning is kept within a tool turn and stripped between turns', async () => {
+test('agent: reasoning is kept within a tool turn and sent back on later turns', async () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-agent-'));
   try {
     const { fetchImpl, calls } = scriptedFetch([
@@ -196,11 +192,11 @@ test('agent: reasoning is kept within a tool turn and stripped between turns', a
     assert.equal(msgsInSecond[0].role, 'system');
     const assistantInSecond = msgsInSecond.find((m) => m.role === 'assistant');
     assert.equal(assistantInSecond?.reasoning_content, 'need the list');
-    // New user turn: reasoning_content must be stripped from earlier assistant messages.
+    // New user turn: with tools in the request, DeepSeek wants the reasoning of all earlier turns back.
     const out2 = await agent.runTurn('next question');
     assert.equal(out2.status, 'done');
     const msgsInThird = calls[2].body.messages as ChatMessage[];
-    assert.ok(msgsInThird.every((m) => m.reasoning_content === undefined), 'old reasoning must be stripped on a new turn');
+    assert.equal(msgsInThird.find((m) => m.role === 'assistant')?.reasoning_content, 'need the list');
     assert.ok(fs.existsSync(path.join(cwd, '.deepcode', 'tasks.json')));
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });

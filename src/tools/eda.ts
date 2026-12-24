@@ -12,7 +12,7 @@ export interface Table {
   notes: string[];
 }
 
-export function parseCsv(text: string, delimiter?: string): string[][] {
+export function parseCsv(text: string, delimiter?: string, notes?: string[]): string[][] {
   let d = delimiter;
   if (!d) {
     // The delimiter is the candidate that splits the first lines into the same number of fields.
@@ -35,14 +35,18 @@ export function parseCsv(text: string, delimiter?: string): string[][] {
   while (i <= text.length) {
     let cell = '';
     if (text[i] === '"') {
+      let closed = false;
+      const from = i;
       for (i++; i < text.length; i++) {
         if (text[i] !== '"') cell += text[i];
         else if (text[i + 1] === '"') cell += text[i++];
         else {
           i++;
+          closed = true;
           break;
         }
       }
+      if (!closed) notes?.push(`the quote that opens on line ${text.slice(0, from).split('\n').length} is never closed, so everything after it was read as one value; the rows after it are missing here`);
     }
     let e = i;
     while (e < text.length && text[e] !== d && text[e] !== '\n' && text[e] !== '\r') e++;
@@ -59,7 +63,8 @@ export function parseCsv(text: string, delimiter?: string): string[][] {
 }
 
 function decodeText(buf: Buffer, notes: string[]): string {
-  if (buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString('utf16le');
+  if (buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf);
+  if (buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf);
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(buf);
   } catch {
@@ -94,6 +99,22 @@ function toDate(s: string): number | null {
   return new Date(t).toISOString().slice(0, 10) === `${m[1]}-${m[2]}-${m[3]}` ? t : null;
 }
 
+/** 1.234,56 as many countries write it: read such columns as numbers when nothing else fits. */
+function decimalCommas(grid: string[][], notes: string[]): void {
+  const width = grid.reduce((w, r) => Math.max(w, r.length), 0);
+  const names: string[] = [];
+  for (let c = 0; c < width; c++) {
+    const cells = grid.slice(1).map((r) => r[c]).filter((v) => !isMissing(v));
+    const comma = cells.filter((v) => /^\s*[+-]?(\d+|\d{1,3}(\.\d{3})+),\d+\s*%?\s*$/.test(v));
+    // "1,234" alone could be a thousand: only a value that cannot be one settles it.
+    if (!comma.some((v) => !/^\s*[+-]?\d{1,3}(,\d{3})+\s*%?\s*$/.test(v))) continue;
+    if (!cells.every((v) => comma.includes(v) || /^\s*[+-]?(\d+|\d{1,3}(\.\d{3})+)\s*%?\s*$/.test(v))) continue;
+    for (const r of grid.slice(1)) if (!isMissing(r[c])) r[c] = r[c].replace(/\./g, '').replace(',', '.');
+    names.push(grid[0][c] || `col${c + 1}`);
+  }
+  if (names.length) notes.push(`${names.map((n) => `"${n}"`).join(', ')}: read as numbers with a decimal comma (1.234,56)`);
+}
+
 export function loadTable(cwd: string, file: string, sheet?: string, password?: string): Table {
   const buf = loadFile(cwd, file);
   const ext = path.extname(file).toLowerCase();
@@ -102,7 +123,20 @@ export function loadTable(cwd: string, file: string, sheet?: string, password?: 
   if (ext === '.xlsx' || ext === '.xlsm' || ext === '.xls') {
     let book: SheetData[];
     try {
-      book = ext === '.xls' ? loadXls(buf) : loadXlsx(unlocked(buf, password)).sheets;
+      if (ext === '.xls') book = loadXls(buf);
+      else {
+        const read = loadXlsx(unlocked(buf, password));
+        book = read.sheets;
+        // A formula without a saved result has no value yet; its text must not count as data.
+        let waiting = 0;
+        for (const s of book) for (const r of s.rows) r.cells.forEach((c, i) => {
+          if (r.open?.includes(i)) {
+            r.cells[i] = '';
+            waiting++;
+          }
+        });
+        if (waiting) notes.push(`${waiting} cell(s) hold formulas with no saved result and were counted as missing; open and save the file in Excel, then run this again`);
+      }
     } catch (e) {
       throw new ToolError(`Could not read "${file}": ${(e as Error).message}`);
     }
@@ -132,8 +166,9 @@ export function loadTable(cwd: string, file: string, sheet?: string, password?: 
     const header = [...new Set(records.flatMap((r) => Object.keys(r)))];
     const cell = (v: unknown): string => (v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
     grid = [header, ...records.map((r) => header.map((h) => cell(r[h])))];
-  } else if (['.csv', '.tsv', '.txt'].includes(ext)) grid = parseCsv(decodeText(buf, notes), ext === '.tsv' ? '\t' : undefined);
+  } else if (['.csv', '.tsv', '.txt'].includes(ext)) grid = parseCsv(decodeText(buf, notes), ext === '.tsv' ? '\t' : undefined, notes);
   else throw new ToolError(`data_explore reads .csv, .tsv, .xlsx, .xls, .json and .jsonl, not "${ext || file}".`);
+  decimalCommas(grid, notes);
   if (grid.length < 2) throw new ToolError(`"${file}" has no data rows.`);
   let [first, ...rows] = grid;
   if (first.length > 0 && first.every((c) => toNumber(c) !== null || toDate(c) !== null)) {
@@ -401,13 +436,17 @@ export function explore(table: Table, args: Pick<EdaArgs, 'columns' | 'target'> 
       const m = moments(s);
       const [q1, q2, q3] = [0.25, 0.5, 0.75].map((q) => quantile(s, q));
       const out2 = q3 > q1 ? s.filter((v) => v < q1 - 1.5 * (q3 - q1) || v > q3 + 1.5 * (q3 - q1)).length : 0;
+      if (q3 === q1 && s[0] !== s[s.length - 1]) {
+        const other = s.filter((v) => v !== q2).length;
+        warn.push(`"${c.name}": at least half of the values are ${fmt(q2)}, so the outlier rule does not work; ${other} value(s) differ, from ${fmt(s[0])} to ${fmt(s[s.length - 1])}`);
+      }
       if (out2 && !c.id) {
         const far = (v: number): number => Math.max(q1 - v, v - q3);
         const worst = c.nums.flatMap((v, i) => (v !== null && far(v) > 1.5 * (q3 - q1) ? [{ v, row: i + 1 }] : [])).sort((a, b) => far(b.v) - far(a.v));
         extremes.push(`- ${c.name}: ${worst.slice(0, 6).map((w) => `${fmt(w.v)} (row ${w.row})`).join(', ')}${worst.length > 6 ? ', …' : ''}`);
       }
       if (!c.id && Math.abs(m.skew) > 2) warn.push(`"${c.name}" is strongly skewed (${m.skew.toFixed(1)}); prefer the median to the mean`);
-      return [c.name, fmt(m.mean), fmt(m.sd), fmt(s[0]), fmt(q1), fmt(q2), fmt(q3), fmt(s[s.length - 1]), Number.isFinite(m.skew) ? m.skew.toFixed(2) : '–', c.id ? '–' : String(out2), histogram(s)];
+      return [c.name, fmt(m.mean), fmt(m.sd), fmt(s[0]), fmt(q1), fmt(q2), fmt(q3), fmt(s[s.length - 1]), Number.isFinite(m.skew) ? m.skew.toFixed(2) : '–', c.id || q3 === q1 ? '–' : String(out2), histogram(s)];
     });
     out.push(`\n## Numbers\n${pipeTable([['column', 'mean', 'sd', 'min', 'q1', 'median', 'q3', 'max', 'skew', 'outliers', 'shape'], ...body])}\nOutliers lie more than 1.5 × IQR outside the quartiles; that alone does not make them errors.${extremes.length ? ` Furthest out, by data row:\n${extremes.join('\n')}` : ''}`);
   }

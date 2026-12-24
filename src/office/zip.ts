@@ -49,6 +49,7 @@ export class ZipFile {
     if (e.method === 0) out = raw;
     else if (e.method === 8) out = inflateRawSync(raw, { maxOutputLength: MAX_PART });
     else throw new Error(`unsupported compression in "${name}"`);
+    if (crc32(out) !== e.crc) throw new Error(`part "${name}" is damaged (its checksum does not match)`);
     this.unpacked += out.length;
     if (this.unpacked > MAX_TOTAL) throw new Error('the document unpacks to more than 300 MB');
     return out.toString('utf8').replace(/^\uFEFF/, '');

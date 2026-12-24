@@ -2,7 +2,7 @@
  * Minimal, streaming-tolerant Markdown renderer for the terminal.
  * Returns an array of styled lines (no trailing newlines), wrapped to `width`.
  */
-import { RESET, padEndAnsi, stringWidth, style, truncateAnsi, wrapAnsi, charWidth, type Style } from './ansi.ts';
+import { RESET, padEndAnsi, stringWidth, style, truncateAnsi, wrapAnsi, charWidth, visibleText, type Style } from './ansi.ts';
 import { palette } from './theme.ts';
 
 const CODE_FG = '#f5e0b8';
@@ -368,7 +368,7 @@ function isBlockStart(line: string): boolean {
 
 export function renderMarkdown(md: string, width: number): string[] {
   const W = Math.max(20, Math.floor(width));
-  const lines = md.replace(/\r\n?/g, '\n').split('\n');
+  const lines = visibleText(md.replace(/\r\n?/g, '\n')).split('\n');
   const out: string[] = [];
   let i = 0;
 
