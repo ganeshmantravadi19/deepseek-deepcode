@@ -2,7 +2,7 @@
 
 All notable changes to `deepseek-deepcode` are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
-## [1.0.1] — Unreleased
+## [1.0.1] — 2026-12-24
 
 Security and reliability release. Everyone should update.
 
