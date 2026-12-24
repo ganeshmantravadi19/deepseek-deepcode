@@ -88,13 +88,6 @@ export class LiveRegion {
     this.committed = lines.length;
   }
 
-  /** Finish with a single permanent line (committed lines stay, live tail is replaced by `line`). */
-  finishWithLine(line: string): void {
-    this.eraseLive();
-    this.out.write(line + '\r\n');
-    this.committed = 0;
-  }
-
   /** Reset after finishing so the region can be reused. */
   reset(): void {
     this.committed = 0;

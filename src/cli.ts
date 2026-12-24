@@ -8,9 +8,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { App } from './app.ts';
-import { initColor, setColorEnabled } from './ansi.ts';
+import { initColor, setColorEnabled, visibleText } from './ansi.ts';
 import { loadConfig } from './config.ts';
-import { bundledPluginDir, describePlugin, installPlugin, loadPlugins, readDisabled, removePlugin, writeDisabled } from './plugins.ts';
+import { bundledPluginDir, describePlugin, installPlugin, loadPlugins, pluginAliases, readDisabled, removePlugin, trustProjectPlugins, untrustProjectPlugins, writeDisabled } from './plugins.ts';
 import { applyInstructionOverrides } from './prompt.ts';
 import { VERSION, errorLines } from './ui.ts';
 
@@ -21,13 +21,15 @@ Usage:
   deepcode "fix the tests"     interactive session; first prompt sent immediately
   deepcode -p "prompt"         one-shot: run one prompt, print the reply, exit
   echo "prompt" | deepcode     one-shot from piped stdin
+  deepcode -p "summarise" - < notes.txt   "-" adds stdin to the prompt
   deepcode -p --json "prompt"  one-shot with a JSON result (for scripts and SDKs)
-  deepcode plugins <cmd>       plugins: list | install <name|file> | remove <name> | enable <name> | disable <name>
+  deepcode plugins <cmd>       list | install <name|file> [--project] | remove <name> [--project] | enable <name> |
+                               disable <name> | trust | untrust   (trust: load the plugins this project brings)
 
 Options:
   -p, --print            non-interactive single turn
-      --json             with --print: emit one JSON object (text, tool_calls, usage, cost_usd, edits)
-      --auto-approve     skip approval prompts for writes/shell commands (dangerous; for scripts/tests)
+      --json             with --print: emit one JSON object (status, text, tools, edits, usage, cost_usd)
+  -y, --auto-approve     skip approval prompts for writes/shell commands (dangerous; for scripts/tests)
   -C, --cwd <dir>        working directory (default: current directory)
   -m, --model <model>    model id (default: deepseek-flash)
       --no-plugins       do not load plugins (tools/skills from ~/.deepcode/plugins and .deepcode/plugins)
@@ -35,15 +37,24 @@ Options:
   -h, --help             show this help
   -v, --version          print version
 
+Exit codes for one-shot runs: 0 finished, 1 error or unfinished (cut off, or step limit reached), 2 wrong usage, 130 cancelled.
+
 Environment:
   DEEPSEEK_API_KEY          required — create one at https://platform.deepseek.com/api_keys
   DEEPCODE_MODEL            default deepseek-flash
   DEEPCODE_THINKING         enabled (default) | disabled
-  DEEPCODE_REASONING_EFFORT low (default) | high | max
+  DEEPCODE_REASONING_EFFORT low (default) | medium | high | max
   DEEPCODE_MAX_TOKENS       default 16000
   DEEPCODE_MAX_ITERATIONS   default 30
+  DEEPCODE_CONTEXT_TOKENS   prompt size at which older messages are dropped (default 64000)
+  DEEPCODE_TOOLSETS         tool groups to load at the start (default core,plugins; "all" for every group)
+  DEEPCODE_TIMEOUT          seconds without any data before a request counts as lost (default 120)
   DEEPCODE_API_URL          default https://api.deepseek.com/chat/completions
+  DEEPCODE_HOME             folder for history, user plugins and user instructions (default ~/.deepcode)
   DEEPCODE_SHELL            shell used by run_command (default: cmd.exe on Windows, /bin/sh elsewhere)
+  DEEPCODE_BROWSER          browser used to print PDFs in non-Western scripts
+  DEEPCODE_PASS_KEYS        "1" lets commands and plugins see DEEPSEEK_API_KEY and A2A_API_KEY (hidden by default)
+  DEEPCODE_ALLOW_PRIVATE_URLS  "1" lets web tools open addresses on this computer and the local network
   DEEPCODE_AUTO_APPROVE     "1" behaves like --auto-approve
   DEEPCODE_NO_PLUGINS       "1" behaves like --no-plugins
   DEEPCODE_PRICE_INPUT / DEEPCODE_PRICE_CACHE_INPUT / DEEPCODE_PRICE_OUTPUT
@@ -59,14 +70,25 @@ interface CliArgs {
   autoApprove: boolean;
   noColor: boolean;
   noPlugins: boolean;
+  stdin: boolean;
   cwd?: string;
   model?: string;
   prompt?: string;
 }
 
+function usageError(message: string, json: boolean): never {
+  if (json) process.stdout.write(JSON.stringify({ status: 'error', error: message }) + '\n');
+  else process.stderr.write(`deepcode: ${message} (try --help)\n`);
+  process.exit(2);
+}
+
 function parseArgs(argv: string[]): CliArgs {
-  const out: CliArgs = { help: false, version: false, print: false, json: false, autoApprove: false, noColor: false, noPlugins: false };
+  const out: CliArgs = { help: false, version: false, print: false, json: false, autoApprove: false, noColor: false, noPlugins: false, stdin: false };
   const positional: string[] = [];
+  const valueOf = (option: string, value: string | undefined): string => {
+    if (value === undefined || value === '' || (value.startsWith('-') && value !== '-')) usageError(`${option} needs a value`, argv.includes('--json'));
+    return value;
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') {
@@ -80,14 +102,13 @@ function parseArgs(argv: string[]): CliArgs {
     else if (a === '--auto-approve' || a === '--yes' || a === '-y') out.autoApprove = true;
     else if (a === '--no-color') out.noColor = true;
     else if (a === '--no-plugins') out.noPlugins = true;
-    else if (a === '-C' || a === '--cwd') out.cwd = argv[++i];
-    else if (a.startsWith('--cwd=')) out.cwd = a.slice('--cwd='.length);
-    else if (a === '-m' || a === '--model') out.model = argv[++i];
-    else if (a.startsWith('--model=')) out.model = a.slice('--model='.length);
-    else if (a.startsWith('-') && a !== '-') {
-      process.stderr.write(`deepcode: unknown option ${a} (try --help)\n`);
-      process.exit(2);
-    } else positional.push(a);
+    else if (a === '-C' || a === '--cwd') out.cwd = valueOf(a, argv[++i]);
+    else if (a.startsWith('--cwd=')) out.cwd = valueOf('--cwd', a.slice('--cwd='.length));
+    else if (a === '-m' || a === '--model') out.model = valueOf(a, argv[++i]);
+    else if (a.startsWith('--model=')) out.model = valueOf('--model', a.slice('--model='.length));
+    else if (a === '-') out.stdin = true;
+    else if (a.startsWith('-')) usageError(`unknown option ${a}`, argv.includes('--json'));
+    else positional.push(a);
   }
   if (positional.length) out.prompt = positional.join(' ');
   return out;
@@ -97,14 +118,43 @@ async function readStdin(): Promise<string> {
   const chunks: string[] = [];
   process.stdin.setEncoding('utf8');
   for await (const chunk of process.stdin) chunks.push(chunk as string);
-  return chunks.join('');
+  return chunks.join('').replace(/^\uFEFF/, '');
 }
 
-async function pluginsCommand(argv: string[]): Promise<void> {
-  const cwd = process.cwd();
+const PLUGINS_HELP = `Usage: deepcode plugins <command>
+
+  list                            show installed plugins
+  install <name|file> [--project] add a bundled plugin (graphics, gpu) or a plugin file
+  remove <name> [--project]       delete a plugin file (also: uninstall)
+  enable <name> | disable <name>  switch a plugin on or off for this folder
+  trust                           load the plugins that this project brings, as they are now
+  untrust                         stop loading them
+
+Plugins in <project>/.deepcode/plugins are not loaded until you trust them. If one of
+their files changes, deepcode asks again.
+`;
+
+async function pluginsCommand(args: string[]): Promise<void> {
+  let cwd = process.cwd();
+  const argv = [...args];
+  const at = argv.findIndex((a) => a === '-C' || a === '--cwd' || a.startsWith('--cwd='));
+  if (at >= 0) {
+    const joined = argv[at].startsWith('--cwd=');
+    const dir = joined ? argv[at].slice('--cwd='.length) : argv[at + 1];
+    if (!dir) throw new Error(`${joined ? '--cwd' : argv[at]} needs a value`);
+    cwd = path.resolve(dir);
+    if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) throw new Error(`not a directory: ${cwd}`);
+    argv.splice(at, joined ? 1 : 2);
+  }
   const project = argv.includes('--project');
   const rest = argv.filter((a) => !a.startsWith('--'));
   const [sub, target] = rest;
+  if (argv.includes('--help') || argv.includes('-h') || sub === 'help') {
+    process.stdout.write(PLUGINS_HELP);
+    return;
+  }
+  const unknown = argv.find((a) => a.startsWith('--') && a !== '--project');
+  if (unknown) throw new Error(`unknown option ${unknown} (try: deepcode plugins --help)`);
   const out = (s: string): void => {
     process.stdout.write(s + '\n');
   };
@@ -114,7 +164,7 @@ async function pluginsCommand(argv: string[]): Promise<void> {
     out(`Plugin directories: ~/.deepcode/plugins (user) and .deepcode/plugins (project)`);
     out(`Bundled plugins: ${fs.existsSync(bundledPluginDir()) ? fs.readdirSync(bundledPluginDir()).filter((f) => /\.plugin\.(mjs|js|ts|json)$/.test(f)).map((f) => f.replace(/\.plugin\.(mjs|js|ts|json)$/, '')).join(', ') || '(none)' : '(none)'}`);
     if (!res.plugins.length && !res.errors.length) out('No plugins installed.');
-    for (const p of res.plugins) out(describePlugin(p) + (disabled.has(p.name) ? '  [disabled in .deepcode/plugins.json]' : ''));
+    for (const p of res.plugins) out(describePlugin(p) + (pluginAliases(p).some((n) => disabled.has(n)) ? '  [disabled in .deepcode/plugins.json]' : ''));
     for (const e of res.errors) out(`load error: ${e.file}: ${e.message}`);
     return;
   }
@@ -133,13 +183,27 @@ async function pluginsCommand(argv: string[]): Promise<void> {
   if (sub === 'disable' || sub === 'enable') {
     if (!target) throw new Error(`usage: deepcode plugins ${sub} <name>`);
     const disabled = new Set(readDisabled(cwd));
-    if (sub === 'disable') disabled.add(target);
-    else disabled.delete(target);
+    const known = (await loadPlugins(cwd, { apply: false })).plugins;
+    const names = known.filter((p) => pluginAliases(p).includes(target)).flatMap(pluginAliases);
+    if (!names.length && !disabled.has(target)) throw new Error(`no plugin named "${target}"${known.length ? `. Installed: ${known.map((p) => p.name).join(', ')}` : ' is installed'}`);
+    for (const n of [target, ...names]) {
+      if (sub === 'disable') disabled.add(n);
+      else disabled.delete(n);
+    }
     writeDisabled(cwd, [...disabled]);
     out(`${sub === 'disable' ? 'Disabled' : 'Enabled'} plugin "${target}" for ${cwd} (.deepcode/plugins.json).`);
     return;
   }
-  throw new Error(`unknown plugins command "${sub}". Use: list | install <name|file> | remove <name> | enable <name> | disable <name>`);
+  if (sub === 'trust') {
+    if (!trustProjectPlugins(cwd)) throw new Error('this folder has no plugins in .deepcode/plugins');
+    out(`Trusted the plugins in ${path.join(cwd, '.deepcode', 'plugins')} as they are now. They run code on this computer; any change switches them off until you trust them again.`);
+    return;
+  }
+  if (sub === 'untrust') {
+    out(untrustProjectPlugins(cwd) ? 'The plugins of this folder are no longer trusted.' : 'The plugins of this folder were not trusted.');
+    return;
+  }
+  throw new Error(`unknown plugins command "${sub}". Use: list | install <name|file> | remove <name> | enable <name> | disable <name> | trust | untrust`);
 }
 
 async function main(): Promise<void> {
@@ -169,7 +233,8 @@ async function main(): Promise<void> {
 
   const cwd = path.resolve(args.cwd ?? process.cwd());
   if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
-    process.stderr.write(`deepcode: working directory not found: ${cwd}\n`);
+    if (args.json) process.stdout.write(JSON.stringify({ status: 'error', error: `working directory not found: ${cwd}` }) + '\n');
+    else process.stderr.write(`deepcode: working directory not found: ${cwd}\n`);
     process.exitCode = 1;
     return;
   }
@@ -182,9 +247,9 @@ async function main(): Promise<void> {
   const config = loadConfig(env, cwd);
 
   let prompt = args.prompt;
-  let headless = args.print || !stdinTTY || !stdoutTTY;
-  if (headless && (prompt === undefined || prompt === '') && !stdinTTY) {
-    prompt = await readStdin();
+  const headless = args.print || args.stdin || !stdinTTY || !stdoutTTY;
+  if (headless && (args.stdin || ((prompt === undefined || prompt === '') && !stdinTTY))) {
+    prompt = [prompt ?? '', await readStdin()].filter((s) => s.trim()).join('\n\n');
   }
 
   if (!config.apiKey) {
@@ -207,22 +272,27 @@ async function main(): Promise<void> {
   }
 
   let pluginResult: { plugins: import('./plugins.ts').LoadedPlugin[]; errors: Array<{ file: string; message: string }> } = { plugins: [], errors: [] };
+  const warnings: string[] = [];
   if (!args.noPlugins && env.DEEPCODE_NO_PLUGINS !== '1') {
     pluginResult = await loadPlugins(cwd, { apply: true });
     if (!args.json) {
-      for (const e of pluginResult.errors) process.stderr.write(`deepcode: plugin error in ${e.file}: ${e.message}\n`);
+      for (const e of pluginResult.errors) process.stderr.write(visibleText(`deepcode: plugin error in ${e.file}: ${e.message}`) + '\n');
+    }
+    const waiting = pluginResult.plugins.filter((p) => p.untrusted);
+    if (headless && waiting.length) {
+      warnings.push(`not loaded, because this project's plugins are not trusted: ${waiting.map((p) => p.name).join(', ')} (check them, then run: deepcode plugins trust)`);
     }
   }
 
   if (headless) {
     if (!prompt || !prompt.trim()) {
       const msg = 'No prompt given. Usage: deepcode -p "your prompt" (or pipe text on stdin).\n';
-      if (args.json) process.stdout.write(JSON.stringify({ status: 'error', error: 'No prompt given' }));
+      if (args.json) process.stdout.write(JSON.stringify({ status: 'error', error: 'No prompt given' }) + '\n');
       else process.stderr.write(msg);
-      process.exitCode = args.json ? 0 : 2;
+      process.exitCode = 2;
       return;
     }
-    const app = new App({ config, cwd, initialPrompt: prompt, headless: true, json: args.json, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors });
+    const app = new App({ config, cwd, initialPrompt: prompt, headless: true, json: args.json, warnings, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors });
     await app.run();
     return;
   }

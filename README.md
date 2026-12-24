@@ -1,9 +1,9 @@
 # deepcode
 
-A zero-dependency terminal coding agent powered by DeepSeek. Node 24 runs the TypeScript sources directly — there is no build step and no `node_modules` needed at runtime. The only thing deepcode needs is `DEEPSEEK_API_KEY` in the environment.
+A zero-dependency terminal coding agent powered by DeepSeek. It needs Node 24 and nothing else at runtime: no `node_modules`. The only thing deepcode needs is `DEEPSEEK_API_KEY` in the environment.
 
 ```
-  ╭─ ◆ deepcode v1.0.0 ────────────────────────────────────────────────╮
+  ╭─ ◆ deepcode v1.0.1 ────────────────────────────────────────────────╮
   │ deepseek-flash · thinking on · DeepSeek                             │
   │ C:\Users\you\project                                                │
   │ asks before writes & shell commands · /help commands · Ctrl+C …    │
@@ -24,8 +24,9 @@ Requires **Node 24+** (native TypeScript type stripping). The npm package is `de
 ```powershell
 # 1) Global CLI from a packed tarball (works offline, no npm account needed)
 cd deepcode
-npm pack                                     # builds dist/ + runs checks (prepack), then makes deepseek-deepcode-1.0.0.tgz
-npm install -g .\deepseek-deepcode-1.0.0.tgz
+npm ci --ignore-scripts                      # TypeScript, for the build only
+npm pack                                     # builds dist/ + runs checks (prepack), then makes deepseek-deepcode-1.0.1.tgz
+npm install -g .\deepseek-deepcode-1.0.1.tgz
 deepcode --version
 
 # …or via the helper scripts (checks → pack → global install → verify)
@@ -33,11 +34,12 @@ deepcode --version
 ./install.sh                                 # macOS / Linux / Git Bash
 
 # 2) Or install straight from the checkout folder
+npm ci --ignore-scripts
 npm run build                                # dist/cli.js is the bin (Node cannot strip types inside node_modules)
 npm install -g .                             # from deepcode/
 npm link                                     # dev shortcut: symlink the checkout to dist/cli.js (rebuild after edits)
 
-# 3) Or from the public registry (once published with `npm publish`)
+# 3) Or from the public registry
 npm install -g deepseek-deepcode
 ```
 
@@ -49,14 +51,15 @@ deepcode                                     # interactive session
 deepcode "explain this repo"                 # interactive, first prompt sent immediately
 deepcode -p "fix the tests"                  # one-shot: print the final reply, exit
 deepcode -p --json "fix the tests"           # one-shot with a JSON result (scripts / SDKs)
+type notes.txt | deepcode -p "summarise" -   # "-" adds standard input to the prompt
 deepcode plugins install graphics            # optional bundled plugins (also: gpu)
 ```
 
-From a checkout without installing: `node src/cli.ts …` works identically. Publishing: `npm publish` (needs `npm login`; the `deepseek-deepcode` name was free on 2026-12-23) and `cd sdk/python && python -m pip install build && python -m build && twine upload dist/*`.
+From a checkout without installing: `node src/cli.ts …` works identically. Releases are published by GitHub Actions from a version tag (see `DEEPCODE.md`).
 
-Flags: `-p/--print`, `--json`, `--auto-approve`, `-C/--cwd <dir>`, `-m/--model <id>`, `--no-plugins`, `--no-color`, `-h/--help`, `-v/--version`.
+Flags: `-p/--print`, `--json`, `-y/--auto-approve`, `-C/--cwd <dir>`, `-m/--model <id>`, `--no-plugins`, `--no-color`, `-h/--help`, `-v/--version`. Exit codes of one-shot runs: 0 finished, 1 error or unfinished (cut off, step limit), 2 wrong usage, 130 cancelled. The JSON `status` is `done`, `incomplete`, `limit`, `cancelled` or `error`.
 
-Environment: `DEEPSEEK_API_KEY` (required), `DEEPCODE_MODEL` (default `deepseek-flash`), `DEEPCODE_THINKING` (`enabled` default | `disabled`), `DEEPCODE_REASONING_EFFORT` (default `low`), `DEEPCODE_MAX_TOKENS` (16000), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000 — prompt-token budget before context compaction), `DEEPCODE_TOOLSETS` (comma-separated tool groups to preload; default `core,plugins`, `all` for everything — other groups load on demand via the `load_tools` tool), `DEEPCODE_API_URL`, `DEEPCODE_SHELL`, `DEEPCODE_NO_PLUGINS`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_PRICE_INPUT` / `DEEPCODE_PRICE_CACHE_INPUT` / `DEEPCODE_PRICE_OUTPUT` (USD per 1M tokens for the cost estimate; defaults 0.28 / 0.028 / 0.42), `A2A_API_KEY`. Project instructions come from `DEEPCODE.md` in the working directory (and `~/.deepcode/DEEPCODE.md`) — see "Memory & DEEPCODE.md" below.
+Environment: `DEEPSEEK_API_KEY` (required), `DEEPCODE_MODEL` (default `deepseek-flash`), `DEEPCODE_THINKING` (`enabled` default | `disabled`), `DEEPCODE_REASONING_EFFORT` (`low` default | `medium` | `high` | `max`), `DEEPCODE_MAX_TOKENS` (16000), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000 — prompt-token budget before context compaction), `DEEPCODE_TOOLSETS` (comma-separated tool groups to preload; default `core,plugins`, `all` for everything — other groups load on demand via the `load_tools` tool), `DEEPCODE_TIMEOUT` (120 — seconds without any data before a request counts as lost), `DEEPCODE_API_URL`, `DEEPCODE_SHELL`, `DEEPCODE_BROWSER` (prints PDFs in non-Western scripts), `DEEPCODE_PASS_KEYS` (`1` lets commands and plugins see deepcode's own API keys), `DEEPCODE_ALLOW_PRIVATE_URLS` (`1` lets web tools open local addresses), `DEEPCODE_NO_PLUGINS`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_PRICE_INPUT` / `DEEPCODE_PRICE_CACHE_INPUT` / `DEEPCODE_PRICE_OUTPUT` (USD per 1M tokens for the cost estimate; defaults 0.28 / 0.028 / 0.42), `A2A_API_KEY`. Project instructions come from `DEEPCODE.md` in the working directory (and `~/.deepcode/DEEPCODE.md`) — see "Memory & DEEPCODE.md" below.
 
 ## The experience
 
@@ -64,9 +67,9 @@ Environment: `DEEPSEEK_API_KEY` (required), `DEEPCODE_MODEL` (default `deepseek-
 - **Streaming with collapsible thinking** — the reasoning trace streams in a dim, bordered box with a live elapsed-time header; when thinking ends it collapses to `✦ Thought for 4.2s · 1,830 chars` (default `collapse`). Press **t** while thinking, or `/thinking keep`, to keep the full trace on screen; `/thinking quiet` shows only a spinner. The final reply renders as Markdown live (headings, bold/italic/code, lists, tables, blockquotes, syntax-highlighted fenced code boxes) with a bounded live region that commits finished lines to scrollback.
 - **Readable tool cards** — reads/lists/searches are quiet one-line breadcrumbs (`◦ read_file src/app.ts · 64 lines ✓`). `edit_file`/`write_file` show a line-numbered, colour-coded diff preview inside a box with `+add −del` counts. `run_command` (and `cloud_cli`/`kubectl_cli`) puts the exact command in a highlighted box; output streams below and is capped for display while the model receives the full capped transcript.
 - **Frictionless approvals** — writes, shell commands, diagram/plugin writes and A2A messages ask with single keys: `[y] apply/run · [n] reject · [a] always allow this tool this session · [e] edit/feedback` (feedback is sent back to the model so it can steer without restarting). Read-only tools run automatically.
-- **Input** — raw-mode multi-line editor: Enter sends, **Ctrl+J** / **Shift+Enter** inserts a newline, bracketed-paste keeps lines, Up/Down browses persistent history (`~/.deepcode/history.jsonl`), Tab completes slash commands, Ctrl+A/E/U/K/W edit like a shell, Ctrl+L clears. **Ctrl+C** clears the current line, cancels the running turn (the session survives), or — pressed twice on an empty line — exits; Ctrl+D also exits.
+- **Input** — raw-mode multi-line editor: Enter sends, **Ctrl+J** / **Shift+Enter** inserts a newline, bracketed-paste keeps lines, Up/Down browses persistent history (`~/.deepcode/history.jsonl`), Tab completes slash commands, Ctrl+A/E/U/K/W edit like a shell, Ctrl+L clears, Esc rejects at an approval prompt. **Ctrl+C** clears the current line, cancels the running turn (the session survives), or — pressed twice on an empty line — exits; Ctrl+D also exits.
 - **Task memory** — the goal, a task checklist, your requests and the non-committed work are injected into every request by code, so the agent keeps track across long tool loops, compaction and restarts (see "Memory & DEEPCODE.md"). A reminder nudges the model to use `task_list` when it has not; the status line shows `tasks 2/4`; `/task` shows or edits the list.
-- **Slash commands** — `/help`, `/clear` (conversation, counters, edit log, task memory), `/diff` (every change made this session, net diff per file), `/thinking [collapse|keep|quiet]`, `/task [show|add <title>|start|done|block|pending|cancel <id>|goal <text>|clear]`, `/cost`, `/plugins [list|enable <n>|disable <n>|reload]`, `/exit`.
+- **Slash commands** — `/help`, `/clear` (conversation, counters, edit log, task memory), `/diff` (every change made this session, net diff per file), `/thinking [collapse|keep|quiet]`, `/task [show|add <title>|start|done|block|pending|cancel <id>|goal <text>|clear]`, `/cost`, `/plugins [list|enable <n>|disable <n>|trust|reload]`, `/exit`.
 
 ## Tools (65 built-in + plugin tools)
 
@@ -74,9 +77,9 @@ Read-only/local tools run automatically; the confirm tools are `edit_file`, `wri
 
 | Area | Tools |
 |---|---|
-| Coding | `read_file`, `list_dir`, `search_files`, `edit_file` (exact unique string replace, CRLF-preserving), `write_file`, `run_command` (streams output, timeout, kill tree on cancel) — all confined to the working directory |
+| Coding | `read_file`, `list_dir`, `search_files`, `edit_file` (exact unique string replace, keeps line endings and the byte order mark; refuses files that are not UTF-8), `write_file`, `run_command` (streams output, timeout, kill tree on cancel) — all confined to the working directory |
 | Task memory | `task_list` — persistent goal + checklist + request log in `.deepcode/tasks.json` (`show`, `set_goal`, `add`, `update`, `remove`, `clear`); injected into every request with a Non-committed work section (tasks in progress/pending/blocked, git status, files changed by deepcode). The section is omitted when the code is fresh (nothing pending, clean tree, no edits) |
-| Web | `web_search` (DuckDuckGo HTML/Lite, no key), `web_fetch` (HTML→text, JSON pretty-printed, 40k cap) |
+| Web | `web_search` (DuckDuckGo HTML/Lite, no key), `web_fetch` (HTML→text, JSON pretty-printed, 40k cap; public addresses only) |
 | Biology | `bio_search` / `bio_fetch` — PubMed, UniProt, RCSB PDB, PubChem, ClinicalTrials.gov |
 | Ontology & taxonomy | `ontology_search` / `ontology_fetch` (EMBL-EBI OLS: GO, DOID, HP, MONDO, ChEBI, UBERON, EFO, MeSH…); `taxonomy_search` / `taxonomy_fetch` (NCBI Taxonomy lineage, GBIF) |
 | Patents | `patent_search` / `patent_fetch` (Google Patents: hits with dates/assignee/inventor; title, abstract, claims, description) |
@@ -86,7 +89,7 @@ Read-only/local tools run automatically; the confirm tools are `edit_file`, `wri
 | Compliance | `gxp_guide` (Part 11, Annex 11, ALCOA+, GAMP 5/CSV, validation docs, deviations/CAPA/change control, audits, GCP/GMP/GDP/GVP/GLP), `gxp_rtm` (traceability matrix + gaps); `gdpr_guide`, `hipaa_guide`, `sox_guide` |
 | Security & review | `code_review`, `security_scan` (secrets redacted, injection sinks, TLS off, weak hashes…), `dep_vuln_scan` (OSV.dev for npm `package.json`/`package-lock.json` + pinned `requirements.txt`), `header_audit` (HTTP security headers + cookie flags) |
 | UI & diagrams | `ui_guide` (design playbook), `color_tool` (scales, WCAG contrast, nearest accessible colour, semantic palettes), `font_search` (Google Fonts), `icon_search`/`icon_get` (Lucide), `drawio_create` (.drawio XML with layered layout), `mermaid_check`/`mermaid_create` |
-| Documents | `document_read` (Word `.docx`/`.doc` → Markdown, Excel `.xlsx`/`.xls` → tables, PDF → text by page; opens locked files with their password; reads scanned pages with Windows' own OCR, or Tesseract + poppler elsewhere; says what it could not show), `document_edit` (changes text in `.docx` and cells in `.xlsx` and keeps images, charts, styles and macros), `document_write` (Markdown → Word or PDF; rows → Excel with real numbers, dates and formulas). No npm dependencies. PDFs in scripts beyond Western European are printed by the installed Edge/Chrome/Chromium (`DEEPCODE_BROWSER` sets the path) |
+| Documents | `document_read` (Word `.docx`/`.doc` → Markdown, Excel `.xlsx`/`.xls` → tables, PDF → text by page; opens locked files with their password; reads scanned pages with Windows' own OCR, or Tesseract + poppler elsewhere; shows PDF form values and comments; says what it could not show or what is damaged; text in PDF columns comes in the order the file draws it), `document_edit` (changes text in `.docx` and cells in `.xlsx` and keeps images, charts, styles and macros), `document_write` (Markdown → Word or PDF; rows → Excel with real numbers, dates and formulas). No npm dependencies. PDFs in scripts beyond Western European are printed by the installed Edge/Chrome/Chromium (`DEEPCODE_BROWSER` sets the path) |
 | Data | `data_explore` — exploratory data analysis of CSV, TSV, Excel (`.xlsx`, `.xls`) and JSON tables, computed by code over all rows: types, missing values, duplicates, statistics, outliers, distributions, categories, correlations, links with a `target` column, data-quality warnings |
 | Platforms | `veeva_guide`, `veeva_vql_lint`; `a2a_guide`, `a2a_agent_card`, `a2a_send_message` (JSON-RPC `message/send`); `cloud_guide` (AWS/Azure/GCP cheat-sheets), `cloud_cli` (`aws`/`az`/`gcloud`, no shell, approved); `palantir_guide`, `dataiku_guide`, `terraform_guide`, `pulumi_guide`, `kubernetes_guide`, `kubectl_cli` (approved) |
 | ML & deep learning | `ml_metrics` (classification/regression, ROC AUC, log loss, Brier), `ml_split` (seeded, stratified, k-fold), `ml_guide`, `dl_architect` (task recipes), `dl_guide` (transformers, RAG, training, troubleshooting) |
@@ -96,6 +99,8 @@ Read-only/local tools run automatically; the confirm tools are `edit_file`, `wri
 
 Tools and skills can be loaded like plugins — put files in `~/.deepcode/plugins/` (user) or `<cwd>/.deepcode/plugins/` (project; overrides user scope by plugin name).
 
+A plugin is a program. Plugins that come with a project are therefore **listed but not loaded** until you trust them: look at the files, then run `deepcode plugins trust` in the project (or `/plugins trust`). If a file in that folder changes, or the project is moved, you are asked again; files that a plugin loads from elsewhere in the project are not watched. Tools of project plugins always ask before they run.
+
 ```bash
 node src/cli.ts plugins list
 node src/cli.ts plugins install graphics      # bundled → ~/.deepcode/plugins
@@ -103,7 +108,8 @@ node src/cli.ts plugins install gpu
 node src/cli.ts plugins install ./my.plugin.mjs --project
 node src/cli.ts plugins disable gpu           # persisted in .deepcode/plugins.json for this project
 node src/cli.ts plugins enable gpu
-node src/cli.ts plugins remove gpu
+node src/cli.ts plugins remove gpu            # also: uninstall
+node src/cli.ts plugins trust                 # load the plugins this project brings, as they are now (untrust: stop)
 ```
 
 **Module plugin** (`name.plugin.mjs`, `.js` or `.ts`) default-exports:
@@ -116,7 +122,7 @@ export default {
     name: 'word_count',                       // lowercase, digits, _; must not collide with built-ins
     description: 'Count words in a text string.',
     parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
-    confirm: false,                           // plugin tools default to confirm: true (ask every call)
+    confirm: false,                           // default true: ask every call (always true for project plugins)
     summarize: (args) => `count ${args.text.length} chars`,
     async execute(args, rt) {                 // rt: { cwd, signal, onOutput, store, ... }
       return { content: String(args.text.trim().split(/\s+/).length), display: 'word_count' };
@@ -159,7 +165,7 @@ Rules and behaviour:
 **DEEPCODE.md is the standard instruction file** — richer than `CLAUDE.md`, `GEMINI.md` or `AGENTS.md`:
 
 - Sources, in order: `~/.deepcode/DEEPCODE.md` (user) → `<cwd>/DEEPCODE.md` (project) → only if there is no project `DEEPCODE.md`, the first of `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` as a compatibility fallback. Re-read on every model request, so edits take effect mid-session.
-- **Front matter** for project config defaults (env vars and CLI flags still win):
+- **Front matter** for settings (the project's file wins over yours; env vars and CLI flags win over both):
   ```markdown
   ---
   model: deepseek-flash
@@ -170,7 +176,7 @@ Rules and behaviour:
   context_tokens: 64000
   ---
   ```
-- **`@import` lines** — a line that is just `@path` includes another file: relative to the importing file, `~/` for home, wildcards like `@docs/*.md`, nested to depth 4, cycle-safe, capped (24k chars/file, 60k total).
+- **`@import` lines** — a line that is just `@path` includes another file: relative to the importing file, `~/` for home, wildcards like `@docs/*.md`, nested to depth 4, cycle-safe, capped (24k characters per file, 60k in total; cuts are marked). A project's files can import only from inside the project; `~/.deepcode/DEEPCODE.md` from anywhere.
 - **Placeholders and comments** — `{{cwd}}`, `{{home}}`, `{{date}}` are substituted; `<!-- … -->` comments are stripped before the model sees the text.
 - The `deepcode` repository's own reference is `DEEPCODE.md`; its `CLAUDE.md` simply imports `@DEEPCODE.md`.
 
@@ -205,7 +211,8 @@ src/
   ansi.ts         colour/SGR, display width, ANSI-aware wrap/truncate
   tasks.ts        task memory (goal, tasks, request log) + memory-block renderer (goal, checklist, non-committed work)
   gitinfo.ts      git status summary for the Non-committed work section (cached, read-only, never throws)
-  plugins.ts      plugin discovery/validation/registration, runtime enable/disable, install/remove
+  proc.ts         finds and runs other programs: PATH lookup outside the project, output capture, stopping process trees
+  plugins.ts      plugin discovery, trust,/validation/registration, runtime enable/disable, install/remove
   prompt.ts       system prompt + DEEPCODE.md loader (front matter, @imports, placeholders, AGENTS/CLAUDE/GEMINI fallback)
   config.ts       env config        usage.ts  token/cost accounting        history.ts  input history
   tools/          registry.ts (dynamic registration, plugin_skill), types.ts, fs-tools.ts, shell.ts,
@@ -214,7 +221,7 @@ src/
                   documents.ts, eda.ts, veeva.ts, a2a.ts, cloud.ts, enterprise.ts, ml.ts, deeplearning.ts, net.ts
   office/         Word, Excel and PDF readers and writers (docx, xlsx, legacy .doc/.xls, pdf-*), in-place editing (edit.ts), decryption (cfb.ts), browser PDF + OCR (system.ts)
 plugins/          bundled plugins: graphics.plugin.mjs, gpu.plugin.mjs
-tests/            76 tests (node --test): documents, data, render, diff, task memory + DEEPCODE.md, tools, LLM SSE, agent loop, editor, plugins, e2e CLI
+tests/            114 tests (node --test): documents, data, render, diff, task memory + DEEPCODE.md, tools, LLM SSE, agent loop, editor, plugins, safety, e2e CLI
 DEEPCODE.md       the standard reference (deepcode's own instruction file; CLAUDE.md imports it)
 sdk/python/       deepseek-deepcode (pyproject, bundled node CLI, tests)
 ```
@@ -222,17 +229,21 @@ sdk/python/       deepseek-deepcode (pyproject, bundled node CLI, tests)
 ## Tests
 
 ```bash
-npm test            # node --test "tests/*.test.ts"  (76 tests, no network)
+npm test            # node --test "tests/*.test.ts"  (114 tests, no network)
 npm run typecheck   # tsc --noEmit (devDependencies: typescript, @types/node)
 ```
 
-Coverage: ANSI width/wrapping, diff correctness, Markdown rendering, task memory (store, tool, injection, nudge, goal capture, compaction, tool-output trimming, git status, fresh-code omission), DEEPCODE.md loading (front matter, `@import` cycle safety, placeholders, fallbacks, env overrides), file/shell/tool logic across every domain tool, plugin loading/disabling/collisions, SSE streaming + retries, agent approval/cancel/strip-reasoning flow, the editor state machine, LiveRegion, and an end-to-end CLI run against a local mock DeepSeek SSE server (spawns the real CLI with plugins, streams thinking + a tool call, approves an edit, checks the JSON result and the file change).
+Coverage: ANSI width/wrapping, diff correctness, Markdown rendering, task memory (store, tool, injection, nudge, goal capture, compaction, tool-output trimming, git status, fresh-code omission), DEEPCODE.md loading (front matter, `@import` cycle safety, placeholders, fallbacks, env overrides), file/shell/tool logic across every domain tool, plugin loading/disabling/collisions, SSE streaming + retries, agent approval and cancel flow, broken and cut-off replies, untrusted projects, damaged files and unusual encodings, the editor state machine, LiveRegion, and an end-to-end CLI run against a local mock DeepSeek SSE server (spawns the real CLI with plugins, streams thinking + a tool call, approves an edit, checks the JSON result and the file change).
 
 ## Safety notes
 
-- File tools are confined to the working directory (no `../` or absolute paths outside it). `cloud_cli`, `kubectl_cli` and `run_command` use the user's own CLI credentials; `cloud_cli`/`kubectl_cli` use an argument array with no shell, and every such call is shown and must be approved.
+- File tools are confined to the working directory: no `../`, no absolute paths outside it, and no links that lead out of it. `cloud_cli`, `kubectl_cli` and `run_command` use the user's own CLI credentials; `cloud_cli`/`kubectl_cli` use an argument array with no shell, and every such call is shown and must be approved.
 - `run_command` runs through the platform shell (`cmd.exe` on Windows; override with `DEEPCODE_SHELL`) and kills the process tree on timeout or cancel.
 - Secret findings in `security_scan`/`code_review` are redacted before they reach the model; `a2a_send_message` gets its token from `A2A_API_KEY` unless an explicit authorization header is supplied.
-- Plugins are code you install: module plugins run with full Node permissions at load time. Only install plugin files you trust; disabled plugins are not imported.
+- deepcode is not a sandbox. A command or plugin you approve runs with your rights and can reach everything you can.
+- Commands and plugins do not get `DEEPSEEK_API_KEY` or `A2A_API_KEY` (unless `DEEPCODE_PASS_KEYS=1`). Programs such as git are never started from the project folder, and git runs no command named in the project's own settings.
+- `web_fetch`, `header_audit` and `a2a_agent_card` run without approval and so open only public addresses. The address is checked just before each request; a hostile name server that changes its answer in that moment is not covered.
+- Text from files, web pages and commands is shown with control characters made visible, so it cannot hide or fake what is on screen. It can still try to talk the model into something: read each approval.
+- Plugins are code: module plugins run with full Node permissions when they load. Install or trust only files you have checked; disabled and untrusted plugins are not imported.
 - `--auto-approve` skips all approvals — use only in sandboxes or tests.
 - The cost estimate uses DeepSeek's reported token counts and configurable price defaults; the API billing is authoritative.

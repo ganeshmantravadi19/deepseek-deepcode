@@ -124,6 +124,19 @@ function fmtQ(v: Q, digits = 15): string {
   if (v.d === 1n) return v.n.toString();
   const neg = v.n < 0n;
   const n = neg ? -v.n : v.n;
+  if (n * 1_000_000n < v.d && n !== 0n) {
+    // Too small for the digits below: 1.5e-20 instead of 0.
+    let e = v.d.toString().length - n.toString().length;
+    if (n * 10n ** BigInt(e) < v.d) e++;
+    const scaled = n * 10n ** BigInt(e + digits - 1);
+    let mantissa = ((scaled * 2n + v.d) / (v.d * 2n)).toString();
+    if (mantissa.length > digits) {
+      mantissa = mantissa.slice(0, -1);
+      e--;
+    }
+    const tail = mantissa.slice(1).replace(/0+$/, '');
+    return `${neg ? '-' : ''}${mantissa[0]}${tail ? '.' + tail : ''}e-${e}`;
+  }
   const int = n / v.d;
   let rem = n % v.d;
   let frac = '';

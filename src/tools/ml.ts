@@ -13,15 +13,20 @@ import { ToolError, type ToolDef } from './types.ts';
 function numArray(v: unknown, name: string): number[] {
   if (!Array.isArray(v) || v.length === 0) throw new ToolError(`${name} must be a non-empty array.`);
   return v.map((x, i) => {
-    const n = typeof x === 'number' ? x : Number(x);
+    // Number(null), Number('') and Number(true) would turn missing values into numbers.
+    const n = typeof x === 'number' ? x : typeof x === 'string' && x.trim() ? Number(x) : NaN;
     if (!Number.isFinite(n)) throw new ToolError(`${name}[${i}] is not a finite number.`);
     return n;
   });
 }
 
-function labelArray(v: unknown, name: string): Array<string | number> {
+/** Labels as text, so that 1 and "1" are the same class. */
+function labelArray(v: unknown, name: string): string[] {
   if (!Array.isArray(v) || v.length === 0) throw new ToolError(`${name} must be a non-empty array.`);
-  return v.map((x) => (typeof x === 'number' ? x : String(x)));
+  return v.map((x, i) => {
+    if (x === null || x === undefined || x === '' || typeof x === 'object') throw new ToolError(`${name}[${i}] is missing or not a label. Remove those rows from both lists first.`);
+    return String(x);
+  });
 }
 
 function round(n: number, d = 4): string {
@@ -59,8 +64,9 @@ function classification(args: Record<string, unknown>): string {
   const yPred = labelArray(args.y_pred, 'y_pred');
   if (yTrue.length !== yPred.length) throw new ToolError(`y_true (${yTrue.length}) and y_pred (${yPred.length}) must have the same length.`);
   const n = yTrue.length;
-  const labels = [...new Set([...yTrue, ...yPred])].sort((a, b) => String(a).localeCompare(String(b)));
-  const pos = new Map(labels.map((l) => [l, labels.indexOf(l)]));
+  const labels = [...new Set([...yTrue, ...yPred])].sort((a, b) => a.localeCompare(b));
+  if (labels.every((l) => l.trim() && Number.isFinite(Number(l)))) labels.sort((a, b) => Number(a) - Number(b));
+  const pos = new Map(labels.map((l, i) => [l, i]));
   const k = labels.length;
   const cm: number[][] = Array.from({ length: k }, () => new Array<number>(k).fill(0));
   let correct = 0;
@@ -116,7 +122,9 @@ function classification(args: Record<string, unknown>): string {
     if (k !== 2) {
       lines.push('', `(ROC AUC / log loss need binary labels; found ${k} classes.)`);
     } else {
-      const positive = args.positive_label !== undefined ? (typeof args.positive_label === 'number' ? args.positive_label : String(args.positive_label)) : labels[1];
+      const positive = args.positive_label !== undefined ? String(args.positive_label) : labels[1];
+      if (!labels.includes(positive)) throw new ToolError(`positive_label "${positive}" is not one of the labels: ${labels.join(', ')}.`);
+      const probabilities = score.every((s) => s >= 0 && s <= 1);
       const yb = yTrue.map((y) => (y === positive ? 1 : 0));
       const auc = rocAuc(yb, score);
       let logLoss = 0;
@@ -126,7 +134,7 @@ function classification(args: Record<string, unknown>): string {
         logLoss += -(yb[i] * Math.log(p) + (1 - yb[i]) * Math.log(1 - p));
         brier += (p - yb[i]) ** 2;
       }
-      lines.push('', `Binary scores (positive label = ${String(positive)}):`, `  ROC AUC: ${Number.isNaN(auc) ? 'n/a (one class missing)' : round(auc)}`, `  Log loss: ${round(logLoss / n)}`, `  Brier score: ${round(brier / n)}`);
+      lines.push('', `Binary scores (positive label = ${String(positive)}):`, `  ROC AUC: ${Number.isNaN(auc) ? 'n/a (one class missing)' : round(auc)}`, ...(probabilities ? [`  Log loss: ${round(logLoss / n)}`, `  Brier score: ${round(brier / n)}`] : ['  Log loss, Brier score: n/a (the scores are not probabilities between 0 and 1)']));
     }
   }
   return lines.join('\n');
@@ -189,7 +197,7 @@ interface MetricsArgs {
 export const mlMetricsTool: ToolDef<MetricsArgs> = {
   name: 'ml_metrics',
   description:
-    'Compute machine-learning evaluation metrics locally. task "classification": y_true and y_pred label arrays → accuracy, confusion matrix, per-class precision/recall/F1/support, macro and weighted F1; with optional y_score (probability of the positive class) and positive_label (default: second sorted label) also ROC AUC, log loss and Brier score. task "regression": numeric y_true and y_pred → MAE, MSE, RMSE, R², bias, max error, MAPE. Deterministic, no network.',
+    'Compute machine-learning evaluation metrics locally. task "classification": y_true and y_pred label arrays → accuracy, confusion matrix, per-class precision/recall/F1/support, macro and weighted F1; with optional y_score (probability of the positive class) and positive_label (default: second label in number or alphabetical order) also ROC AUC, log loss and Brier score. task "regression": numeric y_true and y_pred → MAE, MSE, RMSE, R², bias, max error, MAPE. Deterministic, no network.',
   parameters: {
     type: 'object',
     properties: {
@@ -197,7 +205,7 @@ export const mlMetricsTool: ToolDef<MetricsArgs> = {
       y_true: { type: 'array', items: {}, description: 'True labels (classification) or numbers (regression).' },
       y_pred: { type: 'array', items: {}, description: 'Predicted labels (classification) or numbers (regression).' },
       y_score: { type: 'array', items: { type: 'number' }, description: 'Classification only: predicted probability of the positive class.' },
-      positive_label: { type: 'string', description: 'Classification only: which label y_score refers to (default: second label alphabetically).' },
+      positive_label: { type: 'string', description: 'Classification only: which label y_score refers to (default: second label in number or alphabetical order).' },
     },
     required: ['task', 'y_true', 'y_pred'],
   },

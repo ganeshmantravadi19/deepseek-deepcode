@@ -6,10 +6,11 @@
  * Zero dependencies. Pure ESM for Node 24.
  */
 import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
 
 function run(bin, args, timeout = 8000) {
   return new Promise((resolve) => {
-    execFile(bin, args, { timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(bin, args, { timeout, cwd: homedir(), windowsHide: true, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) resolve({ ok: false, code: err.code, error: err.code === 'ENOENT' ? 'not found' : String(err.message || err), stdout: String(stdout || ''), stderr: String(stderr || '') });
       else resolve({ ok: true, code: 0, stdout: String(stdout || ''), stderr: String(stderr || '') });
     });

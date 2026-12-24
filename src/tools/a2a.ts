@@ -4,7 +4,7 @@
  *   a2a_agent_card  — fetch and summarise an A2A Agent Card (/.well-known/agent-card.json or legacy agent.json)
  *   a2a_send_message — send a message/send JSON-RPC request to an A2A agent (asks for approval first)
  */
-import { fetchText, mergedSignal, trimSnippet } from './net.ts';
+import { fetchText, mergedSignal, readText, trimSnippet } from './net.ts';
 import { ToolError, type ToolDef } from './types.ts';
 
 const TOPICS: Record<string, { title: string; body: string }> = {
@@ -208,7 +208,7 @@ async function loadCard(input: string, signal?: AbortSignal): Promise<{ card: Ag
   let lastErr = '';
   for (const u of urls) {
     try {
-      const { text, contentType } = await fetchText(u, { signal, timeoutMs: 15_000, headers: { Accept: 'application/json' } });
+      const { text, contentType } = await fetchText(u, { signal, publicOnly: true, timeoutMs: 15_000, headers: { Accept: 'application/json' } });
       let card: AgentCard;
       try {
         card = JSON.parse(text) as AgentCard;
@@ -351,21 +351,25 @@ export const a2aSendMessageTool: ToolDef<SendArgs> = {
     return {
       kind: 'note',
       title: `a2a_send_message · ${args.url}`,
-      body: `Send this message to an external A2A agent:\n${args.message.slice(0, 1200)}${args.message.length > 1200 ? '…' : ''}`,
+      body: [
+        `Send to: ${args.url}${/\.json(\?|$)|\/\.well-known\//i.test(cardBase(args.url)) ? ' (its agent card names the final address on the same server)' : ''}`,
+        `Sign-in: ${typeof args.authorization === 'string' && args.authorization.trim() ? 'an Authorization value chosen by the model' : process.env.A2A_API_KEY?.trim() ? 'your A2A_API_KEY will be sent' : 'none'}`,
+        `Message (${args.message.length.toLocaleString('en-US')} characters):`,
+        args.message,
+      ].join('\n'),
     };
   },
   async execute(args, rt) {
     if (typeof args.url !== 'string' || !args.url.trim()) throw new ToolError('url must be a non-empty string.');
     if (typeof args.message !== 'string' || !args.message.trim()) throw new ToolError('message must be a non-empty string.');
     let endpoint = cardBase(args.url);
-    if (endpoint.includes('/.well-known/')) {
+    if (endpoint.includes('/.well-known/') || /\.json(\?|$)/i.test(endpoint)) {
       const { card } = await loadCard(endpoint, rt.signal);
       if (!card.url) throw new ToolError('The agent card has no "url" endpoint.');
-      endpoint = card.url;
-    } else if (/\.json(\?|$)/i.test(endpoint)) {
-      const { card } = await loadCard(endpoint, rt.signal);
-      if (!card.url) throw new ToolError('The agent card has no "url" endpoint.');
-      endpoint = card.url;
+      const named = new URL(card.url, endpoint);
+      // The user approved this server only.
+      if (named.origin !== new URL(endpoint).origin) throw new ToolError(`The agent card names another server, ${named.href}. Nothing was sent. Call the tool again with that address as "url", so the user can see and approve it.`);
+      endpoint = named.href;
     }
     const auth = typeof args.authorization === 'string' && args.authorization.trim()
       ? args.authorization.trim()
@@ -392,6 +396,7 @@ export const a2aSendMessageTool: ToolDef<SendArgs> = {
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
+        redirect: 'manual', // the message and key go only to the approved address
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',
@@ -401,7 +406,7 @@ export const a2aSendMessageTool: ToolDef<SendArgs> = {
         signal: mergedSignal(rt.signal, timeoutMs),
       });
       status = res.status;
-      rawText = await res.text();
+      rawText = await readText(res);
       try {
         json = JSON.parse(rawText);
       } catch {
@@ -411,6 +416,7 @@ export const a2aSendMessageTool: ToolDef<SendArgs> = {
       if ((e as Error).name === 'AbortError') throw e;
       throw new ToolError(`Could not reach the A2A endpoint ${endpoint}: ${(e as Error).message}`);
     }
+    if (status >= 300 && status < 400) throw new ToolError(`The A2A endpoint moved (HTTP ${status}); the message was not sent on. Use the new address as "url".`);
     if (!json) {
       if (status === 401 || status === 403) throw new ToolError(`A2A endpoint returned HTTP ${status} (authentication required or denied). Check the agent card's securitySchemes and supply A2A_API_KEY or authorization.`);
       throw new ToolError(`A2A endpoint returned HTTP ${status} with a non-JSON body: ${rawText.replace(/\s+/g, ' ').slice(0, 240)}`);

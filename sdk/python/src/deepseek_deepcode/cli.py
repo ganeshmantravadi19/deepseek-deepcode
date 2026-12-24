@@ -22,6 +22,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="Print the raw JSON result instead of text.")
     parser.add_argument("--version", action="store_true", help="Print the SDK version.")
     args = parser.parse_args(argv)
+    # A Windows console or pipe often uses an old code page that cannot hold every letter.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
     if args.version:
         print(f"deepseek-deepcode {__version__}")
@@ -40,16 +44,21 @@ def main(argv: Optional[List[str]] = None) -> int:
                 cmd += ["--model", args.model]
             if args.no_plugins:
                 cmd += ["--no-plugins"]
+            if args.auto_approve:
+                cmd += ["--auto-approve"]
+            if args.json:
+                cmd += ["--json"]
             return subprocess.call(cmd)
         result = dc.run(args.prompt, auto_approve=args.auto_approve)
         if args.json:
             import json
 
-            print(json.dumps(result.raw, indent=2))
-        elif result.status == "error":
-            print(f"Error: {result.error}", file=sys.stderr)
+            print(json.dumps(result.raw, indent=2, ensure_ascii=False))
         else:
-            print(result.text)
+            if result.text or result.ok:
+                print(result.text)
+            if not result.ok:
+                print(f"Error: {result.error or result.status}", file=sys.stderr)
         return 0 if result.ok else 1
     except DeepCodeError as exc:
         print(f"deepseek-deepcode: {exc}", file=sys.stderr)
