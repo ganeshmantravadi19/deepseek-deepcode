@@ -61,7 +61,10 @@ test('commands and plugins do not see the API keys', (t) => {
     else process.env.DEEPSEEK_API_KEY = before;
   });
   assert.ok(!Object.values(childEnv()).includes('secret-value'));
-  assert.ok(childEnv().PATH);
+  // Ask a real child: Windows may call the variable Path, and a plain object does not ignore case.
+  const seen = JSON.parse(execFileSync(process.execPath, ['-p', 'JSON.stringify([process.env.PATH, process.env.DEEPSEEK_API_KEY ?? null])'], { env: childEnv(), encoding: 'utf8' }));
+  assert.ok(process.env.PATH);
+  assert.deepEqual(seen, [process.env.PATH, null]);
 });
 
 test('control characters cannot forge or hide what is on screen', () => {
