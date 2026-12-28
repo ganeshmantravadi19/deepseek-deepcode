@@ -4,7 +4,7 @@
  * banner, status line, streaming thinking box, live Markdown, tool cards,
  * single-key approval prompts, slash commands and Ctrl+C turn cancellation.
  */
-import { stripAnsi, stringWidth, truncateAnsi } from './ansi.ts';
+import { plainOutput, stripAnsi, stringWidth, truncateAnsi, visibleText } from './ansi.ts';
 import { Agent, type ApprovalDecision, type ApprovalRequest, type AssistantInfo, type TurnHooks } from './agent.ts';
 import type { Config } from './config.ts';
 import { summarizeDiff } from './diff.ts';
@@ -17,7 +17,7 @@ import { palette, t } from './theme.ts';
 import { Terminal, type Key } from './term.ts';
 import { addUsage, costOf, emptyUsage, fmtCost, fmtTokens, totalTokens } from './usage.ts';
 import { ToolError, type ToolResult } from './tools/types.ts';
-import { describePlugin, loadPlugins, readDisabled, setPluginEnabled, writeDisabled, type LoadedPlugin } from './plugins.ts';
+import { describePlugin, loadPlugins, pluginAliases, readDisabled, setPluginEnabled, trustProjectPlugins, writeDisabled, type LoadedPlugin } from './plugins.ts';
 
 export interface AppOptions {
   config: Config;
@@ -30,6 +30,8 @@ export interface AppOptions {
   /** Plugins discovered at startup (already registered in the tool registry). */
   plugins?: LoadedPlugin[];
   pluginErrors?: Array<{ file: string; message: string }>;
+  /** Things a script should know about, for example plugins that were not loaded. */
+  warnings?: string[];
 }
 
 type ApproveKey = 'y' | 'n' | 'a' | 'e' | 'cancel';
@@ -39,7 +41,7 @@ const SLASH_COMMANDS = ['/help', '/clear', '/diff', '/thinking', '/task', '/cost
 const SLASH_USAGE: Record<string, string> = {
   thinking: '[collapse | keep | quiet]',
   task: '[add <title> | start|done|block|pending|cancel <id> | goal <text> | clear]',
-  plugins: '[list | enable <name> | disable <name> | reload]',
+  plugins: '[list | enable <name> | disable <name> | trust | reload]',
 };
 const THINKING_MODES: ThinkingMode[] = ['collapse', 'keep', 'quiet'];
 
@@ -67,8 +69,10 @@ export class App {
   private readonly jsonMode: boolean;
   private plugins: LoadedPlugin[];
   private pluginErrors: Array<{ file: string; message: string }>;
+  private readonly warnings: string[];
   private thinkingMode: ThinkingMode = 'collapse';
   private exiting = false;
+  private shownWarning = '';
 
   constructor(opts: AppOptions) {
     this.config = opts.config;
@@ -78,6 +82,7 @@ export class App {
     this.jsonMode = !!opts.json;
     this.plugins = opts.plugins ?? [];
     this.pluginErrors = opts.pluginErrors ?? [];
+    this.warnings = opts.warnings ?? [];
     this.term = new Terminal();
     this.live = new LiveRegion({ write: (s) => this.term.write(s), rows: () => this.term.rows() });
     this.agent = new Agent({ config: opts.config, cwd: opts.cwd });
@@ -98,7 +103,7 @@ export class App {
     }
     if (text.startsWith('/plugins ')) {
       const names = this.plugins.map((p) => p.name);
-      return [...names.map((n) => `/plugins enable ${n}`), ...names.map((n) => `/plugins disable ${n}`), '/plugins reload'].filter((c) => c.startsWith(text) && c !== text);
+      return [...names.map((n) => `/plugins enable ${n}`), ...names.map((n) => `/plugins disable ${n}`), '/plugins trust', '/plugins reload'].filter((c) => c.startsWith(text) && c !== text);
     }
     if (text.startsWith('/task ')) {
       return ['/task add ', '/task start ', '/task done ', '/task block ', '/task goal ', '/task clear'].map((c) => c.trimEnd()).filter((c) => c.startsWith(text.replace(/\s+$/, '') ) || text.startsWith(c + ' '));
@@ -142,6 +147,15 @@ export class App {
     this.term.lines(lines.map((l) => '  ' + l));
   }
 
+  private printPluginNotice(): void {
+    const waiting = this.plugins.filter((p) => p.untrusted);
+    if (!waiting.length) return;
+    this.term.lines([
+      '  ' + t.yellow(`⚠ This project brings ${waiting.length === 1 ? 'a plugin' : `${waiting.length} plugins`} that can run code on this computer: ${waiting.map((p) => visibleText(p.name)).join(', ')}.`),
+      '  ' + t.dim('Not loaded. Check the files in .deepcode/plugins, then type /plugins trust to use them.'),
+    ]);
+  }
+
   private printStatusLine(): void {
     this.term.lines([
       statusLine({
@@ -167,12 +181,17 @@ export class App {
     }
     this.term.start();
     this.printBanner();
+    this.printPluginNotice();
     if (this.initialPrompt && this.initialPrompt.trim()) {
       this.editor.setHistory(this.history.items);
       await this.handleInput(this.initialPrompt.trim());
     }
     while (!this.exiting) {
       this.printStatusLine();
+      if (this.agent.tasks.warning && this.agent.tasks.warning !== this.shownWarning) {
+        this.shownWarning = this.agent.tasks.warning;
+        this.term.lines(['  ' + t.yellow('⚠ ' + visibleText(this.shownWarning))]);
+      }
       const input = await this.editor.ask(this.promptInfo());
       if (input === null) break;
       this.editor.setHistory(this.history.items);
@@ -198,7 +217,7 @@ export class App {
     if (!trimmed) return;
     this.history.add(trimmed);
     this.term.lines(userLines(trimmed, this.term.columns() - 2));
-    if (trimmed.startsWith('/')) {
+    if (/^\/(?:[A-Za-z]+(?:\s|$)|$)/.test(trimmed)) {
       await this.handleSlash(trimmed);
       return;
     }
@@ -226,6 +245,7 @@ export class App {
     let thinkingExpanded = this.thinkingMode === 'keep';
     let thinkingTimer: NodeJS.Timeout | null = null;
     let contentText = '';
+    let contentPending = false;
     let contentTimer: NodeJS.Timeout | null = null;
     let cmdBuf = '';
     let cmdLinesShown = 0;
@@ -329,7 +349,7 @@ export class App {
         return;
       }
       cmdLinesShown++;
-      const shown = truncateAnsi(t.dim(line.replace(/\t/g, '  ')), Math.max(10, term.columns() - 6));
+      const shown = truncateAnsi(t.dim(plainOutput(line).replace(/\t/g, '  ')), Math.max(10, term.columns() - 6));
       term.lines(['  ' + t.faint('│ ') + shown]);
     };
     const flushCommandRest = (): void => {
@@ -384,11 +404,9 @@ export class App {
         live.reset();
       }
       phase = 'tool';
-      const card = req.preview ? previewToDiffCard(req.preview, width) : [];
-      if (card.length) term.lines(card.map((l) => '  ' + l));
-      else if (req.preview?.kind === 'note' && req.preview.body) {
-        term.lines((req.preview.body || '').split('\n').map((l) => '  ' + t.dim(l)));
-      }
+      // Without a preview, show the exact arguments: nothing is approved unseen.
+      const shown = req.preview && (req.preview.kind !== 'note' || req.preview.body) ? req.preview : { kind: 'note' as const, title: req.preview?.title ?? req.def.name, body: `Arguments:\n${JSON.stringify(req.args, null, 2)}` };
+      term.lines(previewToDiffCard(shown, width).map((l) => '  ' + l));
       const kind = req.preview?.kind ?? 'note';
       term.write(approvalLine(req.def.name, kind === 'diff' ? 'diff' : kind === 'command' ? 'command' : 'note'));
       const key = await askApprovalKey();
@@ -441,17 +459,19 @@ export class App {
         }
         if (phase !== 'content') return;
         contentText += delta;
+        contentPending = true;
         scheduleContent();
       },
       onAssistantMessage: (info: AssistantInfo) => {
         stopSpinner();
+        contentPending = false;
         if (phase === 'thinking') endThinking();
         if (contentTimer) {
           clearTimeout(contentTimer);
           contentTimer = null;
         }
-        const text = info.content || contentText;
-        if (text.trim() || contentText.trim()) {
+        const text = info.content;
+        if (text.trim()) {
           live.finish(renderMarkdown(text, width));
           live.reset();
         } else {
@@ -460,9 +480,6 @@ export class App {
         }
         // Accumulate usage for the single turn-end summary instead of printing per step.
         if (info.usage) turnUsage = addUsage(turnUsage, info.usage);
-        if (info.finishReason === 'length') {
-          term.lines(['  ' + t.yellow('⚠ response hit max_tokens and was cut off; raise DEEPCODE_MAX_TOKENS or ask for smaller steps')]);
-        }
         phase = info.toolCalls.length ? 'tool' : 'idle';
       },
       onToolCall: () => {
@@ -524,6 +541,11 @@ export class App {
       throw e;
     }
     stopTimers();
+    if (outcome.status !== 'done' && contentPending && contentText.trim()) {
+      // The turn ended while an answer was arriving: keep what the user already saw.
+      live.finish(renderMarkdown(contentText, width));
+      live.reset();
+    }
     if (live.liveHeight > 0) {
       live.clear();
       live.reset();
@@ -531,6 +553,8 @@ export class App {
     term.setHandler(null);
     if (outcome.status === 'cancelled') {
       term.lines(['  ' + t.yellow(turnAbortedByUser ? '⚠ Turn cancelled — back at the prompt.' : '⚠ Turn cancelled.')]);
+    } else if (outcome.status === 'incomplete') {
+      term.lines(['  ' + t.yellow(`⚠ ${outcome.error} The answer above is not complete.`)]);
     } else if (outcome.status === 'error') {
       const msg = outcome.error ?? 'Unknown error';
       const hint = /401|authentication|invalid.*key|unauthori[sz]ed/i.test(msg)
@@ -587,16 +611,29 @@ export class App {
           display: result.display,
           result: (result.content ?? '').slice(0, 4000),
         });
-        if (!jsonMode) process.stderr.write(`  ${name}: ${result.display ?? (result.ok === false ? 'failed' : 'ok')}\n`);
+        if (!jsonMode) process.stderr.write(visibleText(`  ${name}: ${result.display ?? (result.ok === false ? 'failed' : 'ok')}`).replace(/\s*\n\s*/g, ' ') + '\n');
       },
     };
-    const outcome = await this.agent.runTurn(prompt, hooks);
+    let interrupts = 0;
+    const onInterrupt = (): void => {
+      if (++interrupts > 1) process.exit(130);
+      this.agent.cancel();
+    };
+    process.on('SIGINT', onInterrupt);
+    process.on('SIGTERM', onInterrupt);
+    const outcome = await this.agent.runTurn(prompt, hooks, { newGoal: true });
+    process.off('SIGINT', onInterrupt);
+    process.off('SIGTERM', onInterrupt);
+    const warnings = [...this.warnings, ...(this.agent.tasks.warning ? [this.agent.tasks.warning] : [])];
+    process.exitCode = outcome.status === 'done' ? 0 : outcome.status === 'cancelled' ? 130 : 1;
     const usage = this.agent.usage;
     const costUsd = Number(costOf(usage, this.config.prices).toFixed(6));
     if (jsonMode) {
       const payload = {
-        status: outcome.status === 'error' ? 'error' : outcome.status,
+        status: outcome.status,
         error: outcome.error,
+        finish_reason: outcome.finishReason ?? undefined,
+        warnings: warnings.length ? warnings : undefined,
         text: (content ?? '').trim(),
         tools: toolCalls,
         edits: [...this.agent.edits.keys()].map((abs) => shortPath(abs, this.cwd)),
@@ -612,21 +649,14 @@ export class App {
         model: this.config.model,
       };
       process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
-      if (outcome.status === 'error') process.exitCode = 1;
-      return;
-    }
-    if (outcome.status === 'error') {
-      process.stderr.write(`Error: ${outcome.error}\n`);
-      process.exitCode = 1;
-      return;
-    }
-    if (outcome.status === 'cancelled') {
-      process.stderr.write('Cancelled.\n');
-      process.exitCode = 130;
       return;
     }
     const text = (content ?? '').trim();
-    process.stdout.write((text || '(no reply)') + '\n');
+    // Raw for pipes and files; safe to look at on a terminal.
+    if (text || outcome.status === 'done') process.stdout.write(((process.stdout.isTTY ? visibleText(text) : text) || '(no reply)') + '\n');
+    for (const w of warnings) process.stderr.write(visibleText(`Warning: ${w}`) + '\n');
+    if (outcome.status === 'cancelled') process.stderr.write('Cancelled.\n');
+    else if (outcome.status !== 'done') process.stderr.write(visibleText(`Error: ${outcome.error}`) + '\n');
   }
 
   // -------------------------------------------------------------------------
@@ -719,13 +749,13 @@ export class App {
       const c = tasks.counts();
       const lines: string[] = [];
       lines.push('  ' + t.brand('☑ ') + t.accentBold(title ?? 'Task memory') + t.dim(` · ${c.done}/${c.total} done`));
-      lines.push('  ' + t.dim('goal: ') + (st.goal ? t.text(st.goal) : t.faint('(none)')));
+      lines.push('  ' + t.dim('goal: ') + (st.goal ? t.text(visibleText(st.goal)) : t.faint('(none)')));
       if (st.tasks.length) {
         for (const task of st.tasks) {
           const mark = task.status === 'done' ? t.green('☑') : task.status === 'in_progress' ? t.accent('▶') : task.status === 'blocked' ? t.red('!') : task.status === 'cancelled' ? t.faint('–') : t.dim('☐');
           const titleStyle = task.status === 'done' ? t.dim : task.status === 'cancelled' ? t.faint : t.text;
           const extra = [task.status === 'in_progress' ? 'in progress' : task.status === 'blocked' ? 'blocked' : task.status === 'cancelled' ? 'cancelled' : '', task.note ?? ''].filter(Boolean).join(' — ');
-          lines.push(`  ${mark} ${t.dim(task.id.padEnd(3))} ${titleStyle(task.title)}${extra ? t.faint(' — ' + extra) : ''}`);
+          lines.push(`  ${mark} ${t.dim(task.id.padEnd(3))} ${titleStyle(visibleText(task.title))}${extra ? t.faint(' — ' + visibleText(extra)) : ''}`);
         }
       } else lines.push('  ' + t.faint('(no tasks yet)'));
       if (st.requests.length) lines.push('  ' + t.faint(`requests remembered: ${st.requests.length}`));
@@ -773,16 +803,19 @@ export class App {
       }
       this.term.lines(['  ' + t.accentBold(`Plugins (${this.plugins.length})`)]);
       for (const p of this.plugins) {
-        for (const l of describePlugin(p).split('\n')) this.term.lines(['  ' + (p.enabled ? '' : t.dim('')) + t.dim(l)]);
+        for (const l of describePlugin(p).split('\n')) this.term.lines(['  ' + t.dim(visibleText(l))]);
       }
-      for (const e of this.pluginErrors) this.term.lines(['  ' + t.red('✗ load error ') + t.dim(`${e.file}: ${e.message}`)]);
+      for (const e of this.pluginErrors) this.term.lines(['  ' + t.red('✗ load error ') + t.dim(visibleText(`${e.file}: ${e.message}`))]);
       this.term.lines(['  ' + t.faint('Use /plugins disable <name> to drop a plugin (its tools and skills leave the prompt), /plugins enable <name>, /plugins reload.')]);
       return;
     }
-    if (action === 'reload') {
-      const prev = this.plugins.map((p) => ({ name: p.name, enabled: p.enabled }));
+    if (action === 'trust' && !this.plugins.some((p) => p.untrusted)) {
+      this.term.lines(['  ' + t.dim('This project has no plugins waiting for trust.')]);
+      return;
+    }
+    if (action === 'reload' || action === 'trust') {
+      if (action === 'trust') trustProjectPlugins(this.cwd);
       for (const p of this.plugins) setPluginEnabled(p, false, true);
-      void prev;
       const res = await loadPlugins(this.cwd, { apply: true });
       this.plugins = res.plugins;
       this.pluginErrors = res.errors;
@@ -805,12 +838,12 @@ export class App {
         }
         if (action === 'disable') {
           setPluginEnabled(p, false, true);
-          disabled.add(p.name);
+          for (const n of pluginAliases(p)) disabled.add(n);
           this.term.lines(['  ' + t.green('✓ ') + t.dim(`Disabled plugin "${p.name}" — its tools and skills are dropped from the prompt (saved to .deepcode/plugins.json).`)]);
         } else {
           try {
             setPluginEnabled(p, true, true);
-            disabled.delete(p.name);
+            for (const n of pluginAliases(p)) disabled.delete(n);
             this.term.lines(['  ' + t.green('✓ ') + t.dim(`Enabled plugin "${p.name}" — tools: ${p.tools.map((x) => x.name).join(', ') || 'none'}${p.skills.length ? ` · skills: ${p.skills.map((x) => x.name).join(', ')}` : ''}`)]);
           } catch (e) {
             this.term.lines(['  ' + t.red('✗ ') + t.red(`Could not enable "${p.name}": ${(e as Error).message}`)]);
@@ -820,7 +853,7 @@ export class App {
       writeDisabled(this.cwd, [...disabled]);
       return;
     }
-    this.term.lines(['  ' + t.dim('Usage: /plugins [list] · /plugins enable <name> · /plugins disable <name> · /plugins reload')]);
+    this.term.lines(['  ' + t.dim('Usage: /plugins [list] · /plugins enable <name> · /plugins disable <name> · /plugins trust · /plugins reload')]);
   }
 
   private showCost(): void {

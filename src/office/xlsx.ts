@@ -33,6 +33,16 @@ export function serialToIso(serial: number, base1904 = false): string {
   return serial % 1 === 0 ? iso.slice(0, 10) : `${iso.slice(0, 10)} ${iso.slice(11, 19)}`;
 }
 
+/** Excel duration (days) as hours:minutes:seconds, as [h]:mm:ss shows it. */
+export function serialToDuration(serial: number): string {
+  const s = Math.round(Math.abs(serial) * 86400);
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return `${serial < 0 ? '-' : ''}${two(Math.floor(s / 3600))}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+}
+
+/** Formats that count hours, minutes or seconds past a day, such as [h]:mm. */
+export const isDurationFormat = (id: number, code: string | undefined): boolean => id === 46 || /\[(h+|m+|s+)\]/i.test(code?.split(';')[0] ?? '');
+
 export function isDateFormat(id: number, code: string | undefined): boolean {
   if ((id >= 14 && id <= 22) || (id >= 27 && id <= 36) || (id >= 45 && id <= 47) || (id >= 50 && id <= 58)) return true;
   if (!code) return false;
@@ -55,7 +65,8 @@ export interface SheetData {
   merged: number;
   /** False for chart and macro sheets. */
   cells: boolean;
-  rows: Array<{ n: number; cells: string[] }>;
+  /** `open`: columns whose formula has no saved result. */
+  rows: Array<{ n: number; cells: string[]; open?: number[] }>;
 }
 
 export function loadXlsx(buf: Buffer, formulas: boolean | 'only' = false): { sheets: SheetData[]; notes: string[] } {
@@ -74,17 +85,21 @@ export function loadXlsx(buf: Buffer, formulas: boolean | 'only' = false): { she
   const codes = Object.fromEntries(all(styles, 'numFmt').map((f) => [f.attrs.numFmtId, f.attrs.formatCode]));
   const dateStyle = children(all(styles, 'cellXfs')[0], 'xf').map((x) => isDateFormat(Number(x.attrs.numFmtId ?? 0), codes[x.attrs.numFmtId]));
 
+  const durationStyle = children(all(styles, 'cellXfs')[0], 'xf').map((x) => isDurationFormat(Number(x.attrs.numFmtId ?? 0), codes[x.attrs.numFmtId]));
+
   const parts = all(book, 'sheet').map((s) => ({ name: s.attrs.name, hidden: !!s.attrs.state && s.attrs.state !== 'visible', part: rels[s.attrs['r:id'] ?? s.attrs.id]?.target ?? '' }));
   const notes: string[] = [];
   let uncached = false;
+  let chars = 0;
   const sheets = parts.map((s): SheetData => {
     if (!/worksheets\//i.test(s.part)) return { name: s.name, hidden: s.hidden, rows: [], merged: 0, cells: false };
     const sheet = parseXml(zip.text(s.part) ?? '');
-    const rows: Array<{ n: number; cells: string[] }> = [];
+    const rows: SheetData['rows'] = [];
     let n = 0;
     for (const row of children(all(sheet, 'sheetData')[0], 'row')) {
       n = Number(row.attrs.r ?? n + 1);
       const cells: string[] = [];
+      const open: number[] = [];
       let col = -1;
       for (const c of children(row, 'c')) {
         col = c.attrs.r ? colIndex(c.attrs.r) : col + 1;
@@ -97,12 +112,19 @@ export function loadXlsx(buf: Buffer, formulas: boolean | 'only' = false): { she
         if (type === 's') v = shared[Number(raw)] ?? '';
         else if (type === 'inlineStr') v = plain(child(c, 'is') ?? { name: '', attrs: {}, kids: [] });
         else if (type === 'b') v = raw === '1' ? 'TRUE' : 'FALSE';
-        else if (type === 'n' && raw !== '') v = dateStyle[Number(c.attrs.s ?? 0)] ? serialToIso(Number(raw), base1904) : String(Number(raw));
-        if (formula && v === '') uncached = true;
+        else if (type === 'n' && raw !== '') v = durationStyle[Number(c.attrs.s ?? 0)] ? serialToDuration(Number(raw)) : dateStyle[Number(c.attrs.s ?? 0)] ? serialToIso(Number(raw), base1904) : String(Number(raw));
+        // <v></v> with t="str" is a saved result too: the formula gives empty text.
+        if (formula && v === '' && type === 'str' && child(c, 'v')) continue;
+        if (formula && v === '') {
+          uncached = true;
+          open.push(col);
+        }
         if (formula && (v === '' || formulas)) v = v === '' || formulas === 'only' ? `=${formula}` : `${v} (=${formula})`;
+        chars += v.length;
+        if (chars > 200_000_000) throw new Error('the cells hold more than 200 million characters, too many to open safely');
         if (v !== '') cells[col] = v;
       }
-      if (cells.length) rows.push({ n, cells });
+      if (cells.length) rows.push(open.length ? { n, cells, open } : { n, cells });
     }
     return { name: s.name, hidden: s.hidden, rows, merged: all(sheet, 'mergeCell').length, cells: true };
   });

@@ -10,6 +10,11 @@ Push-Location $here
 try {
   $old = Get-ChildItem -Filter "deepseek-deepcode-*.tgz" -ErrorAction SilentlyContinue
   if ($old) { $old | Remove-Item -Force }
+  if (-not (Test-Path "node_modules\typescript")) {
+    # The build needs TypeScript; no package scripts are run.
+    npm ci --ignore-scripts
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+  }
   if ($SkipChecks) {
     Write-Host "Building (checks skipped)..." -ForegroundColor Cyan
     npm run build

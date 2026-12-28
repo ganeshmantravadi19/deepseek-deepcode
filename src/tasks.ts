@@ -156,56 +156,152 @@ export function renderMemoryBlock(state: TaskState, opts: MemoryBlockOptions = {
   return lines.join('\n');
 }
 
+/** Wait without giving up the thread; only used for the moment another process holds the lock. */
+function pause(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 export class TaskStore {
   readonly file: string;
   readonly dir: string;
-  private state: TaskState;
+  /** Set when the memory could not be read or saved; meant for the user. */
+  warning = '';
+  private state: TaskState = emptyState();
+  /** Identifies the version of the file that `state` came from. */
+  private stamp = '';
+  /** The folder cannot be written: keep the memory for this session only. */
+  private memoryOnly = false;
 
   constructor(cwd: string) {
     this.dir = path.join(cwd, '.deepcode');
     this.file = path.join(this.dir, 'tasks.json');
-    this.state = this.read();
+    this.refresh();
   }
 
-  private read(): TaskState {
+  private fileStamp(): string {
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Partial<TaskState>;
-      const tasks: TaskItem[] = Array.isArray(raw.tasks)
-        ? raw.tasks
-            .filter((t): t is TaskItem => !!t && typeof t.id === 'string' && typeof t.title === 'string')
-            .map((t) => ({ ...t, status: TASK_STATUSES.includes(t.status) ? t.status : 'pending' }))
-        : [];
-      const maxId = tasks.reduce((m, t) => {
-        const n = Number(/^T(\d+)$/.exec(t.id)?.[1] ?? 0);
-        return Math.max(m, n);
-      }, 0);
-      return {
-        goal: typeof raw.goal === 'string' ? raw.goal : '',
-        goalUpdatedAt: typeof raw.goalUpdatedAt === 'string' ? raw.goalUpdatedAt : '',
-        tasks,
-        requests: Array.isArray(raw.requests) ? raw.requests.filter((r): r is string => typeof r === 'string').slice(-MAX_REQUESTS) : [],
-        nextId: Math.max(typeof raw.nextId === 'number' ? raw.nextId : 1, maxId + 1),
-      };
+      const s = fs.statSync(this.file, { bigint: true });
+      return `${s.mtimeNs}:${s.size}:${s.ino}`;
     } catch {
-      return emptyState();
+      return '';
     }
   }
 
+  /** Pick up changes made by another deepcode process or by hand. */
+  private refresh(): void {
+    if (this.memoryOnly) return;
+    const stamp = this.fileStamp();
+    if (stamp === this.stamp) return;
+    this.stamp = stamp;
+    this.state = stamp ? this.read() : emptyState();
+  }
+
+  private read(): TaskState {
+    let text: string;
+    try {
+      text = fs.readFileSync(this.file, 'utf8').replace(/^\uFEFF/, '');
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') this.warning = `Task memory could not be read (${(e as Error).message}).`;
+      return emptyState();
+    }
+    let raw: Partial<TaskState>;
+    try {
+      raw = JSON.parse(text) as Partial<TaskState>;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('not an object');
+    } catch {
+      // Keep the damaged file for the user instead of writing over it.
+      const kept = `${this.file}.damaged-${Date.now()}`;
+      try {
+        fs.renameSync(this.file, kept);
+        this.warning = `Task memory was damaged, so a new one was started. The old file is kept as ${kept}.`;
+      } catch {
+        this.memoryOnly = true;
+        this.warning = `Task memory in ${this.file} is damaged and could not be moved aside, so tasks are kept for this session only.`;
+      }
+      return emptyState();
+    }
+    const tasks: TaskItem[] = Array.isArray(raw.tasks)
+      ? raw.tasks
+          .filter((t): t is TaskItem => !!t && typeof t.id === 'string' && typeof t.title === 'string')
+          .map((t) => ({ ...t, status: TASK_STATUSES.includes(t.status) ? t.status : 'pending' }))
+      : [];
+    const maxId = tasks.reduce((m, t) => {
+      const n = Number(/^T(\d+)$/.exec(t.id)?.[1] ?? 0);
+      return Math.max(m, n);
+    }, 0);
+    return {
+      goal: typeof raw.goal === 'string' ? raw.goal : '',
+      goalUpdatedAt: typeof raw.goalUpdatedAt === 'string' ? raw.goalUpdatedAt : '',
+      tasks,
+      requests: Array.isArray(raw.requests) ? raw.requests.filter((r): r is string => typeof r === 'string').slice(-MAX_REQUESTS) : [],
+      nextId: Math.max(typeof raw.nextId === 'number' ? raw.nextId : 1, maxId + 1),
+    };
+  }
+
   getState(): TaskState {
+    this.refresh();
     return this.state;
   }
 
   counts(): TaskCounts {
-    return taskCounts(this.state);
+    return taskCounts(this.getState());
   }
 
   exists(): boolean {
     return fs.existsSync(this.file);
   }
 
-  save(): void {
-    fs.mkdirSync(this.dir, { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify(this.state, null, 2) + '\n', 'utf8');
+  /** Apply one change to the newest version on disk, one process at a time. Never throws because of the disk. */
+  private change<T>(apply: (state: TaskState) => T): T {
+    if (this.memoryOnly) return apply(this.state);
+    const lock = `${this.file}.lock`;
+    let locked = false;
+    let done: { value: T } | undefined;
+    try {
+      fs.mkdirSync(this.dir, { recursive: true });
+      for (let i = 0; i < 100 && !locked; i++) {
+        try {
+          fs.closeSync(fs.openSync(lock, 'wx'));
+          locked = true;
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code !== 'EEXIST' && code !== 'EPERM') throw e;
+          try {
+            // Left behind by a process that was killed.
+            if (Date.now() - fs.statSync(lock).mtimeMs > 5000) fs.unlinkSync(lock);
+          } catch {
+            // just released
+          }
+          pause(20);
+        }
+      }
+      if (!locked) throw new Error('the file is locked or the folder is read-only');
+      this.refresh();
+      done = { value: apply(this.state) };
+      const tmp = `${this.file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2) + '\n', 'utf8');
+      for (let i = 0; ; i++) {
+        try {
+          fs.renameSync(tmp, this.file);
+          break;
+        } catch (e) {
+          // Windows refuses while another program has the file open for a moment.
+          if (i >= 20) {
+            fs.rmSync(tmp, { force: true });
+            throw e;
+          }
+          pause(20);
+        }
+      }
+      this.stamp = this.fileStamp();
+      return done.value;
+    } catch (e) {
+      this.memoryOnly = true;
+      this.warning = `Task memory could not be saved in ${this.dir} (${(e as Error).message}), so tasks are kept for this session only.`;
+      return done ? done.value : apply(this.state);
+    } finally {
+      if (locked) fs.rmSync(lock, { force: true });
+    }
   }
 
   private now(): string {
@@ -214,9 +310,10 @@ export class TaskStore {
 
   setGoal(goal: string): string {
     const g = clip(goal, MAX_GOAL);
-    this.state.goal = g;
-    this.state.goalUpdatedAt = this.now();
-    this.save();
+    this.change((s) => {
+      s.goal = g;
+      s.goalUpdatedAt = this.now();
+    });
     return g;
   }
 
@@ -224,62 +321,74 @@ export class TaskStore {
   recordRequest(text: string): void {
     const r = clip(text, MAX_REQUEST);
     if (!r) return;
-    this.state.requests.push(r);
-    if (this.state.requests.length > MAX_REQUESTS) this.state.requests.splice(0, this.state.requests.length - MAX_REQUESTS);
-    this.save();
+    this.change((s) => {
+      s.requests.push(r);
+      if (s.requests.length > MAX_REQUESTS) s.requests.splice(0, s.requests.length - MAX_REQUESTS);
+    });
+  }
+
+  /** A request that stands on its own: it becomes the goal, and finished work of earlier runs is dropped. Unfinished tasks stay. */
+  startRequest(text: string): void {
+    this.change((s) => {
+      s.goal = clip(text, MAX_GOAL);
+      s.goalUpdatedAt = this.now();
+      s.requests = [clip(text, MAX_REQUEST)];
+      s.tasks = s.tasks.filter((t) => t.status !== 'done' && t.status !== 'cancelled');
+    });
   }
 
   add(title: string, status: TaskStatus = 'pending', note?: string): TaskItem {
-    const t: TaskItem = {
-      id: `T${this.state.nextId++}`,
-      title: clip(title, MAX_TITLE) || '(untitled task)',
-      status: TASK_STATUSES.includes(status) ? status : 'pending',
-      createdAt: this.now(),
-      updatedAt: this.now(),
-    };
-    if (note) t.note = clip(note, MAX_NOTE);
-    this.state.tasks.push(t);
-    this.save();
-    return t;
+    return this.change((s) => {
+      const t: TaskItem = {
+        id: `T${s.nextId++}`,
+        title: clip(title, MAX_TITLE) || '(untitled task)',
+        status: TASK_STATUSES.includes(status) ? status : 'pending',
+        createdAt: this.now(),
+        updatedAt: this.now(),
+      };
+      if (note) t.note = clip(note, MAX_NOTE);
+      s.tasks.push(t);
+      return t;
+    });
   }
 
-  find(id: string): TaskItem | undefined {
+  find(id: string, state: TaskState = this.getState()): TaskItem | undefined {
     const norm = id.trim().toUpperCase().replace(/^#/, '');
-    return this.state.tasks.find((t) => t.id.toUpperCase() === norm || t.id.toUpperCase() === `T${norm}`);
+    return state.tasks.find((t) => t.id.toUpperCase() === norm || t.id.toUpperCase() === `T${norm}`);
   }
 
   update(id: string, patch: { status?: TaskStatus; title?: string; note?: string }): TaskItem | undefined {
-    const t = this.find(id);
-    if (!t) return undefined;
-    if (patch.status) t.status = patch.status;
-    if (patch.title !== undefined && patch.title.trim()) t.title = clip(patch.title, MAX_TITLE);
-    if (patch.note !== undefined) {
-      const n = clip(patch.note, MAX_NOTE);
-      if (n) t.note = n;
-      else delete t.note;
-    }
-    t.updatedAt = this.now();
-    this.save();
-    return t;
+    if (!this.find(id)) return undefined;
+    return this.change((s) => {
+      const t = this.find(id, s);
+      if (!t) return undefined;
+      if (patch.status) t.status = patch.status;
+      if (patch.title !== undefined && patch.title.trim()) t.title = clip(patch.title, MAX_TITLE);
+      if (patch.note !== undefined) {
+        const n = clip(patch.note, MAX_NOTE);
+        if (n) t.note = n;
+        else delete t.note;
+      }
+      t.updatedAt = this.now();
+      return t;
+    });
   }
 
   remove(id: string): boolean {
-    const t = this.find(id);
-    if (!t) return false;
-    this.state.tasks = this.state.tasks.filter((x) => x !== t);
-    this.save();
-    return true;
+    if (!this.find(id)) return false;
+    return this.change((s) => {
+      const t = this.find(id, s);
+      s.tasks = s.tasks.filter((x) => x !== t);
+      return !!t;
+    });
   }
 
   /** Reset goal, tasks and request log (the file stays, empty). */
   clear(): void {
-    const keepReq = false;
-    this.state = emptyState();
-    if (keepReq) return;
-    this.save();
+    this.change((s) => Object.assign(s, emptyState()));
   }
 
   memoryBlock(opts: MemoryBlockOptions = {}): string {
-    return renderMemoryBlock(this.state, opts);
+    return renderMemoryBlock(this.getState(), opts);
   }
 }

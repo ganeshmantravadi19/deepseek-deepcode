@@ -236,10 +236,6 @@ export function getTool(name: string): ToolDef | undefined {
   return BY_NAME.get(name);
 }
 
-export function isBuiltinTool(name: string): boolean {
-  return BY_NAME.has(name) && !OWNERS.has(name);
-}
-
 /**
  * Register a plugin's tools (at runtime or at startup). All-or-nothing:
  * names must be free of collisions with built-ins and other plugins.
@@ -273,17 +269,6 @@ export function unregisterOwner(owner: string): string[] {
   }
   removed.reverse();
   return removed;
-}
-
-export function pluginToolNames(): string[] {
-  return [...OWNERS.keys()];
-}
-
-export function toolSpecs(): ToolSpec[] {
-  return TOOLS.map((t) => ({
-    type: 'function',
-    function: { name: t.name, description: t.description, parameters: t.parameters },
-  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -383,6 +368,3 @@ export function parseToolArgs(raw: string): Record<string, unknown> {
   }
   return parsed as Record<string, unknown>;
 }
-
-export const AUTO_TOOLS = TOOLS.filter((t) => !t.confirm).map((t) => t.name);
-export const CONFIRM_TOOLS = TOOLS.filter((t) => t.confirm).map((t) => t.name);

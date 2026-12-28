@@ -4,6 +4,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
+import { isInside } from '../proc.ts';
 import { summarizeDiff, type DiffSummary } from '../diff.ts';
 import { ToolError, type ToolDef, type ToolPreview, type ToolResult, type ToolRuntime } from './types.ts';
 
@@ -22,10 +24,27 @@ const MAX_PREVIEW_ROWS = 160;
 export function resolveInside(cwd: string, input: string): string {
   if (typeof input !== 'string' || input.trim() === '') throw new ToolError('path must be a non-empty string.');
   const abs = path.resolve(cwd, input);
-  const rel = path.relative(cwd, abs);
-  const outside = rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel);
-  if (outside) {
+  if (!isInside(cwd, abs)) {
     throw new ToolError(`Path "${input}" is outside the working directory (${cwd}). deepcode only works on files inside it.`);
+  }
+  // A link inside the folder must not lead out of it. For a new file, its nearest existing folder counts.
+  let probe = abs;
+  while (probe !== path.resolve(cwd)) {
+    try {
+      fs.lstatSync(probe);
+      break;
+    } catch {
+      probe = path.dirname(probe);
+    }
+  }
+  let real: string;
+  try {
+    real = fs.realpathSync(probe);
+  } catch {
+    throw new ToolError(`Path "${input}" goes through a link whose target does not exist.`);
+  }
+  if (!isInside(fs.realpathSync(cwd), real)) {
+    throw new ToolError(`Path "${input}" is a link to ${real}, outside the working directory (${cwd}). deepcode only works on files inside it.`);
   }
   return abs;
 }
@@ -43,6 +62,20 @@ function isBinaryBuffer(buf: Buffer): boolean {
   const n = Math.min(buf.length, 8000);
   for (let i = 0; i < n; i++) if (buf[i] === 0) return true;
   return false;
+}
+
+type Encoding = 'UTF-8' | 'UTF-16' | 'Windows-1252';
+
+/** A text file in the encoding it is written in; null for a binary file. */
+function decodeFile(buf: Buffer): { text: string; encoding: Encoding } | null {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(buf), encoding: 'UTF-16' };
+  if (buf[0] === 0xfe && buf[1] === 0xff) return { text: new TextDecoder('utf-16be').decode(buf), encoding: 'UTF-16' };
+  if (isBinaryBuffer(buf)) return null;
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf), encoding: 'UTF-8' };
+  } catch {
+    return { text: new TextDecoder('windows-1252').decode(buf), encoding: 'Windows-1252' };
+  }
 }
 
 function normalizeLf(s: string): string {
@@ -113,7 +146,7 @@ interface WalkEntry {
   size: number;
 }
 
-function walkFiles(cwd: string, startAbs: string, onEntry: (e: WalkEntry) => boolean | void, maxEntries = 20000): void {
+function walkFiles(cwd: string, startAbs: string, onEntry: (e: WalkEntry) => boolean | void, skipped: Set<string> = new Set(), maxEntries = 20000): boolean {
   let seen = 0;
   const visit = (dirAbs: string): boolean => {
     let entries: fs.Dirent[];
@@ -127,7 +160,10 @@ function walkFiles(cwd: string, startAbs: string, onEntry: (e: WalkEntry) => boo
       if (++seen > maxEntries) return false;
       const abs = path.join(dirAbs, ent.name);
       if (ent.isDirectory()) {
-        if (IGNORED_DIRS.has(ent.name)) continue;
+        if (IGNORED_DIRS.has(ent.name)) {
+          skipped.add(ent.name);
+          continue;
+        }
         if (onEntry({ abs, rel: relPath(cwd, abs), isDir: true, size: 0 }) === false) return false;
         if (!visit(abs)) return false;
       } else if (ent.isFile()) {
@@ -143,6 +179,7 @@ function walkFiles(cwd: string, startAbs: string, onEntry: (e: WalkEntry) => boo
     return true;
   };
   visit(startAbs);
+  return seen <= maxEntries;
 }
 
 function fmtSize(n: number): string {
@@ -159,6 +196,7 @@ interface ReadArgs {
   path: string;
   start_line?: number;
   end_line?: number;
+  start_char?: number;
 }
 
 export const readFileTool: ToolDef<ReadArgs> = {
@@ -171,6 +209,7 @@ export const readFileTool: ToolDef<ReadArgs> = {
       path: { type: 'string', description: 'File path, relative to the working directory.' },
       start_line: { type: 'integer', description: 'First line to return (1-based, inclusive).' },
       end_line: { type: 'integer', description: 'Last line to return (1-based, inclusive).' },
+      start_char: { type: 'integer', description: 'Only for one very long line: continue it from this character.' },
     },
     required: ['path'],
   },
@@ -191,8 +230,9 @@ export const readFileTool: ToolDef<ReadArgs> = {
     if (stat.isDirectory()) throw new ToolError(`"${args.path}" is a directory. Use list_dir to list it.`);
     const buf = fs.readFileSync(abs);
     if (/\.(docx?|xlsx?|pdf)$/i.test(args.path)) throw new ToolError(`"${args.path}" is a Word, Excel or PDF file. Use document_read (toolset "documents"; load it with load_tools if needed).`);
-    if (isBinaryBuffer(buf)) throw new ToolError(`"${args.path}" looks like a binary file and cannot be shown as text.`);
-    const text = buf.toString('utf8');
+    const decoded = decodeFile(buf);
+    if (!decoded) throw new ToolError(`"${args.path}" looks like a binary file and cannot be shown as text.`);
+    const text = decoded.text.replace(/^\uFEFF/, '');
     const lines = text === '' ? [] : text.split(/\r?\n/);
     if (lines.length > 1 && lines[lines.length - 1] === '' && /\r?\n$/.test(text)) lines.pop();
     const total = lines.length;
@@ -213,23 +253,31 @@ export const readFileTool: ToolDef<ReadArgs> = {
       note = `\n… [truncated: reading at most ${MAX_LINES} lines per call; call again with start_line=${end + 1}]`;
     }
     const w = String(end).length;
-    const out: string[] = [`[${args.path} · ${total} lines${start > 1 || end < total ? ` · showing ${start}–${end}` : ''}]`];
+    const encoding = decoded.encoding === 'UTF-8' ? '' : ` · not UTF-8, read as ${decoded.encoding}${decoded.encoding === 'Windows-1252' ? ', so some letters may be wrong' : ''}; edit_file cannot change it`;
+    const out: string[] = [`[${args.path} · ${total} lines${encoding}${start > 1 || end < total ? ` · showing ${start}–${end}` : ''}]`];
     let chars = 0;
     const MAX_CHARS = 120_000;
     let cut = false;
+    const from = Math.max(0, Math.floor(Number(args.start_char) || 0));
     for (let n = start; n <= end; n++) {
-      const row = `${String(n).padStart(w)}│ ${lines[n - 1]}`;
+      const row = `${String(n).padStart(w)}│ ${n === start && from ? '… ' + lines[n - 1].slice(from) : lines[n - 1]}`;
       if (chars + row.length > MAX_CHARS) {
+        if (n === start) {
+          // One line longer than a whole answer, as in minified files.
+          out.push(row.slice(0, MAX_CHARS), `… [line ${n} has ${lines[n - 1].length} characters; continue with start_line=${n}, start_char=${from + MAX_CHARS - w - 2 - (from ? 2 : 0)}]`);
+          break;
+        }
+        end = n - 1;
         cut = true;
         break;
       }
       out.push(row);
       chars += row.length + 1;
     }
-    if (cut) out.push(`… [truncated: output reached ${MAX_CHARS} characters; read a shorter range]`);
+    if (cut) out.push(`… [truncated: output reached ${MAX_CHARS} characters; continue with start_line=${end + 1}]`);
     out.push('');
     return {
-      content: out.join('\n') + note + (note ? '' : ''),
+      content: out.join('\n') + (cut ? '' : note),
       display: `read_file ${args.path}${start > 1 || end < total ? `:${start}–${end}` : ''} · ${end - start + 1} lines`,
     };
   },
@@ -338,7 +386,7 @@ export const searchFilesTool: ToolDef<SearchArgs> = {
     type: 'object',
     properties: {
       pattern: { type: 'string', description: 'JavaScript regular expression to search for.' },
-      path: { type: 'string', description: 'Directory to search in (default: the working directory).' },
+      path: { type: 'string', description: 'Directory or single file to search in (default: the working directory).' },
       glob: { type: 'string', description: 'Optional filename glob filter, e.g. "*.ts" or "src/**/*.ts".' },
       max_results: { type: 'integer', description: 'Maximum matches to return (default 60, max 200).' },
     },
@@ -362,49 +410,86 @@ export const searchFilesTool: ToolDef<SearchArgs> = {
     } catch {
       throw new ToolError(`Path not found: ${args.path ?? '.'}`);
     }
-    if (!stat.isDirectory()) throw new ToolError(`"${args.path}" is a file. Use read_file to read it.`);
+    const single = stat.isFile();
+    if (!single && !stat.isDirectory()) throw new ToolError(`"${args.path}" is not a file or folder.`);
     const maxResults = Math.max(1, Math.min(200, Math.floor(args.max_results ?? 60)));
     const MAX_BYTES = 2 * 1024 * 1024;
     const hits: string[] = [];
     let filesScanned = 0;
     let filesMatched = 0;
     let truncated = false;
+    let large = 0;
+    let binary = 0;
+    let slow = '';
+    // Some expressions take forever on some lines, so matching runs with a time limit.
+    let budget = 10_000;
+    const box = vm.createContext({ re, lines: [] as string[], hits: [] as number[] }) as { re: RegExp; lines: string[]; hits: number[] };
+    // Local variables: reading the sandbox's own ones for every line is many times slower.
+    const matcher = new vm.Script('((re, lines, hits) => { for (let i = 0; i < lines.length; i++) if (re.test(lines[i])) hits.push(i); })(re, lines, hits)');
 
-    walkFiles(rt.cwd, startAbs, (e) => {
+    const visitFile = (e: WalkEntry): boolean => {
       if (e.isDir) return true;
       if (args.glob && !matchGlob(args.glob, e.rel)) return true;
-      if (e.size > MAX_BYTES) return true;
+      if (e.size > MAX_BYTES && !single) {
+        large++;
+        return true;
+      }
       let buf: Buffer;
       try {
         buf = fs.readFileSync(e.abs);
       } catch {
         return true;
       }
-      if (isBinaryBuffer(buf)) return true;
+      const decoded = decodeFile(buf);
+      if (!decoded) {
+        binary++;
+        return true;
+      }
       filesScanned++;
-      const lines = buf.toString('utf8').split(/\r?\n/);
+      const lines = decoded.text.replace(/^\uFEFF/, '').split(/\r?\n/);
       let fileHit = false;
-      for (let ln = 0; ln < lines.length; ln++) {
-        if (re.test(lines[ln])) {
-          fileHit = true;
-          const trimmed = lines[ln].trim();
-          const shown = trimmed.length > 240 ? trimmed.slice(0, 240) + '…' : trimmed;
-          hits.push(`${e.rel}:${ln + 1}: ${shown}`);
-          if (hits.length >= maxResults) {
-            truncated = true;
-            return false;
-          }
+      box.lines = lines;
+      box.hits = [];
+      const began = performance.now();
+      try {
+        matcher.runInContext(box, { timeout: Math.max(1, Math.ceil(budget)) });
+      } catch {
+        slow = e.rel;
+        return false;
+      }
+      budget -= performance.now() - began;
+      for (const ln of box.hits) {
+        fileHit = true;
+        const trimmed = lines[ln].trim();
+        const shown = trimmed.length > 240 ? trimmed.slice(0, 240) + '…' : trimmed;
+        hits.push(`${e.rel}:${ln + 1}: ${shown}`);
+        if (hits.length >= maxResults) {
+          filesMatched++;
+          truncated = true;
+          return false;
         }
       }
       if (fileHit) filesMatched++;
       return true;
-    });
+    };
+    const skipped = new Set<string>();
+    let complete = true;
+    if (single) visitFile({ abs: startAbs, rel: relPath(rt.cwd, startAbs), isDir: false, size: stat.size });
+    else complete = walkFiles(rt.cwd, startAbs, visitFile, skipped);
+    if (slow) throw new ToolError(`The expression /${args.pattern}/ took more than 10 seconds (stopped in ${slow}). Use a simpler one, without nested repeats such as (a+)+.`);
+    const left = [
+      large ? `${large} file(s) over 2 MB (search one by giving it as "path")` : '',
+      binary ? `${binary} binary file(s)` : '',
+      skipped.size ? `folders ${[...skipped].sort().join(', ')}` : '',
+      complete ? '' : 'everything after the first 20,000 entries; search a subfolder',
+    ].filter(Boolean);
+    const notSearched = left.length ? `\n[Not searched: ${left.join('; ')}]` : '';
 
     const summary = `${hits.length}${truncated ? '+' : ''} match${hits.length === 1 ? '' : 'es'} in ${filesMatched} file${filesMatched === 1 ? '' : 's'} (scanned ${filesScanned})`;
     const content =
-      hits.length === 0
+      (hits.length === 0
         ? `No matches for /${args.pattern}/${args.glob ? ` in ${args.glob}` : ''}. ${summary}.`
-        : hits.join('\n') + (truncated ? `\n… [stopped at ${maxResults} matches]` : '') + `\n\n[${summary}]`;
+        : hits.join('\n') + (truncated ? `\n… [stopped at ${maxResults} matches]` : '') + `\n\n[${summary}]`) + notSearched;
     return { content, display: `search_files /${args.pattern}/ · ${summary}` };
   },
 };
@@ -432,7 +517,10 @@ function computeEdit(cwd: string, args: EditArgs): { abs: string; beforeRaw: str
   if (typeof args.old_string !== 'string' || typeof args.new_string !== 'string') {
     throw new ToolError('old_string and new_string must both be strings.');
   }
-  const beforeRaw = fs.readFileSync(abs, 'utf8');
+  const decoded = decodeFile(fs.readFileSync(abs));
+  if (!decoded) throw new ToolError(`"${args.path}" is a binary file; edit_file would damage it.`);
+  if (decoded.encoding !== 'UTF-8') throw new ToolError(`"${args.path}" is not UTF-8 text (it looks like ${decoded.encoding}); edit_file would damage its other characters. Ask the user whether to convert it to UTF-8 first.`);
+  const beforeRaw = decoded.text;
   const crlf = usesCrlf(beforeRaw);
   const beforeLf = normalizeLf(beforeRaw);
   const oldLf = normalizeLf(args.old_string);
@@ -453,7 +541,30 @@ function computeEdit(cwd: string, args: EditArgs): { abs: string; beforeRaw: str
   }
   const afterLf = args.replace_all ? beforeLf.split(oldLf).join(newLf) : beforeLf.replace(oldLf, () => newLf);
   if (afterLf === beforeLf) throw new ToolError('No change: new_string is identical to old_string.');
-  const finalContent = crlf ? afterLf.replace(/\n/g, '\r\n') : afterLf;
+  // Replace in the original text, so line endings elsewhere stay as they are, also in files that mix them.
+  const starts: number[] = [];
+  for (let at = beforeLf.indexOf(oldLf); at !== -1 && (args.replace_all || !starts.length); at = beforeLf.indexOf(oldLf, at + oldLf.length)) starts.push(at);
+  let finalContent = '';
+  let raw = 0; // position in beforeRaw
+  let lf = 0; // the same position in beforeLf
+  const advance = (to: number): void => {
+    while (lf < to) {
+      raw += beforeRaw[raw] === '\r' && beforeRaw[raw + 1] === '\n' ? 2 : 1;
+      lf++;
+    }
+  };
+  let kept = 0;
+  for (const at of starts) {
+    advance(at);
+    finalContent += beforeRaw.slice(kept, raw);
+    const from = raw;
+    advance(at + oldLf.length);
+    kept = raw;
+    const old = beforeRaw.slice(from, raw);
+    const eol = /\r\n|\n|\r/.exec(old)?.[0] ?? (crlf ? '\r\n' : '\n');
+    finalContent += eol === '\n' ? newLf : newLf.replace(/\n/g, eol);
+  }
+  finalContent += beforeRaw.slice(kept);
   return { abs, beforeRaw, beforeLf, afterLf, finalContent, count, crlf };
 }
 
@@ -510,26 +621,31 @@ interface WriteArgs {
   content: string;
 }
 
-function computeWrite(cwd: string, args: WriteArgs): { abs: string; beforeRaw: string | null; beforeLf: string; content: string; isNew: boolean } {
+function computeWrite(cwd: string, args: WriteArgs): { abs: string; beforeRaw: string | null; beforeLf: string; content: string; isNew: boolean; converted: string } {
   const abs = resolveInside(cwd, args.path);
   if (typeof args.content !== 'string') throw new ToolError('content must be a string.');
   let beforeRaw: string | null = null;
   let isNew = true;
+  let converted = '';
   try {
     const st = fs.statSync(abs);
     if (st.isDirectory()) throw new ToolError(`"${args.path}" is a directory, not a file.`);
-    beforeRaw = fs.readFileSync(abs, 'utf8');
+    const decoded = decodeFile(fs.readFileSync(abs));
+    if (!decoded) throw new ToolError(`"${args.path}" is a binary file; write_file does not replace those. Choose another name.`);
+    beforeRaw = decoded.text;
     isNew = false;
+    if (decoded.encoding !== 'UTF-8') converted = decoded.encoding;
   } catch (e) {
     if (e instanceof ToolError) throw e;
     // new file
   }
   if (beforeRaw !== null) {
     const crlf = usesCrlf(beforeRaw);
-    const content = crlf ? args.content.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n') : args.content;
-    return { abs, beforeRaw, beforeLf: normalizeLf(beforeRaw), content, isNew };
+    const text = crlf ? args.content.replace(/\r\n/g, '\n').replace(/\n/g, '\r\n') : args.content;
+    const content = beforeRaw.startsWith('\uFEFF') && !converted && !text.startsWith('\uFEFF') ? '\uFEFF' + text : text;
+    return { abs, beforeRaw, beforeLf: normalizeLf(beforeRaw), content, isNew, converted };
   }
-  return { abs, beforeRaw: null, beforeLf: '', content: args.content, isNew };
+  return { abs, beforeRaw: null, beforeLf: '', content: args.content, isNew, converted };
 }
 
 export const writeFileTool: ToolDef<WriteArgs> = {
@@ -549,14 +665,14 @@ export const writeFileTool: ToolDef<WriteArgs> = {
   summarize: (a) => a.path ?? '',
   async preview(args, rt) {
     const c = computeWrite(rt.cwd, args);
-    if (c.beforeRaw !== null && c.beforeRaw === c.content) {
+    if (c.beforeRaw !== null && c.beforeRaw === c.content && !c.converted) {
       return { kind: 'note', title: `write_file · ${args.path}`, noop: `${args.path} already has exactly this content; nothing to write.` };
     }
     const afterLf = normalizeLf(c.content);
     const summary = summarizeDiff(c.beforeLf, afterLf, 3);
     const preview: ToolPreview = {
       kind: 'diff',
-      title: `write_file · ${args.path}`,
+      title: `write_file · ${args.path}${c.converted ? ` · changes the encoding from ${c.converted} to UTF-8` : ''}`,
       path: args.path,
       summary,
       truncated: 0,
@@ -570,7 +686,7 @@ export const writeFileTool: ToolDef<WriteArgs> = {
   },
   async execute(args, rt) {
     const c = computeWrite(rt.cwd, args);
-    if (c.beforeRaw !== null && c.beforeRaw === c.content) {
+    if (c.beforeRaw !== null && c.beforeRaw === c.content && !c.converted) {
       return { content: `${args.path} already has exactly this content; nothing written.`, display: `write_file ${args.path} · unchanged` };
     }
     fs.mkdirSync(path.dirname(c.abs), { recursive: true });
@@ -578,7 +694,7 @@ export const writeFileTool: ToolDef<WriteArgs> = {
     rt.onFileEdited?.(c.abs, c.beforeRaw, c.content);
     const stats = summarizeDiff(c.beforeLf, normalizeLf(c.content), 3);
     const label = c.isNew ? 'Created' : 'Wrote';
-    const msg = `${label} ${args.path}: ${stats.add} line${stats.add === 1 ? '' : 's'} added, ${stats.del} removed.`;
+    const msg = `${label} ${args.path}: ${stats.add} line${stats.add === 1 ? '' : 's'} added, ${stats.del} removed.${c.converted ? ` The file was ${c.converted} and is now UTF-8.` : ''}`;
     return { content: msg, display: `${label.toLowerCase()} ${args.path} · +${stats.add} −${stats.del}`, ok: true };
   },
 };

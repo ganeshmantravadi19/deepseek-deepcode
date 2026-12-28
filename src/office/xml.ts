@@ -18,7 +18,38 @@ function decode(s: string): string {
 
 const local = (n: string): string => n.slice(n.indexOf(':') + 1);
 
+/** Most elements accepted in one part; each takes memory, so a small packed file could otherwise use it all. */
+const MAX_NODES = 6_000_000;
+
+/** Throw unless the text is well-formed XML. Run on every changed part, so a damaged file is never saved. */
+export function checkXml(text: string, part: string): void {
+  const bad = (what: string): never => {
+    throw new Error(`the change would damage the file (${part}: ${what}), so nothing was written`);
+  };
+  const open: string[] = [];
+  const re = /<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>|<\?[^]*?\?>|<!DOCTYPE[^>]*>|<(\/?)([\w:.\u00b7-\uffff-]+)((?:\s+[\w:.\u00b7-\uffff-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/gy;
+  let i = 0;
+  while (i < text.length) {
+    const lt = text.indexOf('<', i);
+    const between = text.slice(i, lt < 0 ? undefined : lt);
+    if (/&(?!(?:#\d+|#x[0-9a-f]+|[a-z]\w*);)/i.test(between)) bad('a stray "&"');
+    if (!open.length && between.replace(/^\uFEFF/, '').trim()) bad('text outside the document');
+    if (lt < 0) break;
+    re.lastIndex = lt;
+    const m = re.exec(text);
+    if (!m) return bad(`a broken tag "${text.slice(lt, lt + 40)}"`);
+    if (m[2]) {
+      if (m[1]) {
+        if (open.pop() !== m[2]) bad(`"${m[0]}" closes the wrong element`);
+      } else if (!m[4]) open.push(m[2]);
+    }
+    i = re.lastIndex;
+  }
+  if (open.length) bad(`<${open[open.length - 1]}> is not closed`);
+}
+
 export function parseXml(text: string): XNode {
+  let nodes = 0;
   const root: XNode = { name: '#root', attrs: {}, kids: [] };
   const stack = [root];
   let i = 0;
@@ -62,6 +93,7 @@ export function parseXml(text: string): XNode {
         node.attrs[m[1]] = value;
         if (m[1].includes(':')) node.attrs[local(m[1])] ??= value;
       }
+      if (++nodes > MAX_NODES) throw new Error(`the document has more than ${MAX_NODES.toLocaleString('en-US')} elements in one part, too many to open safely`);
       top.kids.push(node);
       if (!closed) {
         if (stack.length > 2000) throw new Error('XML is nested too deeply');

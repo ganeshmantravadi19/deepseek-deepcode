@@ -3,6 +3,34 @@ import { parseMarkdown, pipeTable, type Block, type Run } from './blocks.ts';
 import { all, child, children, esc, isNode, parseXml, relations, textOf, XML_HEAD, type XNode } from './xml.ts';
 import { writeZip, ZipFile } from './zip.ts';
 
+/** Characters of the Wingdings and Symbol fonts that forms and lists use. */
+const SYMBOLS: Record<string, string> = { 'wingdings:a8': '☐', 'wingdings:6f': '☐', 'wingdings:fe': '☑', 'wingdings:fd': '☒', 'wingdings:fc': '✔', 'wingdings:fb': '✘', 'wingdings:e0': '→', 'wingdings:df': '←', 'wingdings:a7': '▪', 'wingdings 2:52': '☑', 'wingdings 2:50': '✔', 'wingdings 2:a3': '☐', 'symbol:b7': '•', 'symbol:b0': '°', 'symbol:b1': '±', 'symbol:b3': '≥', 'symbol:a3': '≤', 'symbol:b9': '≠', 'symbol:bb': '≈', 'symbol:6d': 'μ', 'symbol:61': 'α', 'symbol:62': 'β', 'symbol:67': 'γ', 'symbol:64': 'δ', 'symbol:44': 'Δ', 'symbol:73': 'σ', 'symbol:53': 'Σ', 'symbol:70': 'π', 'symbol:57': 'Ω', 'symbol:ae': '→', 'symbol:d7': '⋅', 'symbol:b4': '×' };
+function symbol(n: XNode): string {
+  const code = parseInt(n.attrs.char ?? '', 16);
+  if (!(code > 0)) return '';
+  if (code < 0xe000 || code > 0xf8ff) return String.fromCodePoint(code);
+  const low = (code & 0xff).toString(16);
+  return SYMBOLS[`${(n.attrs.font ?? '').toLowerCase()}:${low}`] ?? `[symbol ${n.attrs.font ?? ''} ${low}]`;
+}
+
+/** List numbers as Word shows them: a, b … / i, ii … */
+function listNumber(n: number, format: string): string {
+  const letters = (x: number): string => String.fromCharCode(97 + ((x - 1) % 26)).repeat(Math.floor((x - 1) / 26) + 1);
+  const roman = (x: number): string => ([[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']] as Array<[number, string]>).reduce((s, [v, r]) => {
+    while (x >= v) {
+      s += r;
+      x -= v;
+    }
+    return s;
+  }, '');
+  if (n < 1 || n > 3999) return String(n);
+  if (format === 'lowerLetter') return letters(n);
+  if (format === 'upperLetter') return letters(n).toUpperCase();
+  if (format === 'lowerRoman') return roman(n);
+  if (format === 'upperRoman') return roman(n).toUpperCase();
+  return String(n);
+}
+
 export function readDocx(buf: Buffer): { text: string; notes: string[] } {
   const zip = new ZipFile(buf);
   const main = Object.values(relations(zip.text('_rels/.rels'), '')).find((r) => /document\d*\.xml$/.test(r.target))?.target ?? 'word/document.xml';
@@ -51,6 +79,11 @@ export function readDocx(buf: Buffer): { text: string; notes: string[] } {
       else if (k.name === 'tab') s += '\t';
       else if (k.name === 'br' || k.name === 'cr') s += k.attrs.type === 'page' ? '' : '\n';
       else if (k.name === 'noBreakHyphen') s += '-';
+      else if (k.name === 'sym') s += symbol(k);
+      else if (k.name === 'f' && child(k, 'num') && child(k, 'den')) s += `(${inline(child(k, 'num')!)})/(${inline(child(k, 'den')!)})`;
+      else if (k.name === 'sSup' && child(k, 'sup')) s += `${inline(child(k, 'e') ?? k)}^(${inline(child(k, 'sup')!)})`;
+      else if (k.name === 'sSub' && child(k, 'sub')) s += `${inline(child(k, 'e') ?? k)}_(${inline(child(k, 'sub')!)})`;
+      else if (k.name === 'rad') s += `${inline(child(k, 'deg') ?? { name: '', attrs: {}, kids: [] })}√(${inline(child(k, 'e') ?? k)})`;
       else if (k.name === 'hyperlink') {
         const url = rels[k.attrs['r:id']]?.target;
         const label = inline(k);
@@ -61,7 +94,10 @@ export function readDocx(buf: Buffer): { text: string; notes: string[] } {
         s += `[^${id}]`;
       } else if (k.name === 'drawing' || k.name === 'pict' || k.name === 'object') {
         const boxes = all(k, 'txbxContent');
-        if (boxes.length) s += '\n' + boxes[0].kids.filter(isNode).map(inline).join('\n') + '\n';
+        // Word stores each box twice (new and old format); the old copy is in Fallback.
+        const old = all(k, 'Fallback').flatMap((f) => all(f, 'txbxContent'));
+        const shown = boxes.filter((b) => !old.includes(b));
+        if (boxes.length) s += '\n' + (shown.length ? shown : boxes.slice(0, 1)).map((b) => blocks(b).join('\n')).join('\n') + '\n';
         else {
           images++;
           const alt = all(k, 'docPr')[0]?.attrs.descr;
@@ -78,6 +114,7 @@ export function readDocx(buf: Buffer): { text: string; notes: string[] } {
   };
 
   const counters: Record<string, number[]> = {};
+  const items = new Set<string>();
   const blocks = (n: XNode): string[] => {
     const out: string[] = [];
     let code = false;
@@ -108,8 +145,11 @@ export function readDocx(buf: Buffer): { text: string; notes: string[] } {
           const c = (counters[numId] ??= []);
           c.length = Math.min(c.length, level + 1);
           c[level] = (c[level] ?? (restart[`${numId}/${level}`] ?? starts[abstractOf[numId]]?.[String(level)] ?? 1) - 1) + 1;
-          const bullet = (formats[abstractOf[numId]]?.[String(level)] ?? 'bullet') === 'bullet';
-          out.push(`${'   '.repeat(level)}${bullet ? '-' : `${c[level]}.`} ${text.replace(/\n+/g, ' ')}`);
+          const format = formats[abstractOf[numId]]?.[String(level)] ?? 'bullet';
+          const bullet = format === 'bullet' || format === 'none';
+          const item = (`${'   '.repeat(level)}${bullet ? '-' : `${listNumber(c[level], format)}.`} ${text.replace(/\n+/g, ' ')}`);
+          items.add(item);
+          out.push(item);
         } else out.push(kind === 'quote' ? text.replace(/^/gm, '> ') : text);
       } else if (k.name === 'tbl') {
         const rows = all(k, 'tr').filter((r) => !all(k, 'tbl').some((t) => all(t, 'tr').includes(r)));
@@ -128,7 +168,7 @@ export function readDocx(buf: Buffer): { text: string; notes: string[] } {
   };
   const body = blocks(child(child(parseXml(xml), 'document'), 'body') ?? { name: '', attrs: {}, kids: [] });
   // Consecutive list items stay together; everything else is separated by a blank line.
-  const isItem = (s: string | undefined): boolean => !!s && /^\s*(-|\d+\.) /.test(s);
+  const isItem = (s: string | undefined): boolean => !!s && /^\s*(-|(\d+|[a-z]+|[A-Z]+)\.) /.test(s) && items.has(s);
   let text = body.map((b, i) => (i === 0 ? '' : isItem(b) && isItem(body[i - 1]) ? '\n' : '\n\n') + b).join('');
   for (const [part, tag, mark] of [['footnotes', 'footnote', ''], ['endnotes', 'endnote', 'e']]) {
     for (const f of all(parseXml(zip.text(`${folder}/${part}.xml`) ?? ''), tag)) {

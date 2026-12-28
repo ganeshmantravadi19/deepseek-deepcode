@@ -4,18 +4,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { childEnv, findProgram } from '../proc.ts';
 import { parseMarkdown, type Block, type Run } from './blocks.ts';
 import { esc } from './xml.ts';
 
 function run(cmd: string, args: string[], opts: { env?: Record<string, string>; timeout: number; signal?: AbortSignal }): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout: opts.timeout, signal: opts.signal, windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...opts.env } }, (e, out, err) => (e ? reject(new Error(`${path.basename(cmd)}: ${(err || e.message).trim().slice(0, 300)}`)) : resolve(out)));
+    execFile(cmd, args, { timeout: opts.timeout, signal: opts.signal, windowsHide: true, maxBuffer: 64 * 1024 * 1024, env: { ...childEnv(), ...opts.env } }, (e, out, err) => (e ? reject(new Error(`${path.basename(cmd)}: ${(err || e.message).trim().slice(0, 300)}`)) : resolve(out)));
   });
 }
 
 function which(names: string[]): string | null {
-  const exts = process.platform === 'win32' ? ['.exe'] : [''];
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) for (const n of names) for (const x of exts) if (dir && fs.existsSync(path.join(dir, n + x))) return path.join(dir, n + x);
+  for (const n of names) {
+    const found = findProgram(n);
+    if (found) return found;
+  }
   return null;
 }
 

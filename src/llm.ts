@@ -18,7 +18,7 @@ export interface ChatMessage {
   content: string | null;
   tool_calls?: ToolCall[];
   tool_call_id?: string;
-  /** DeepSeek thinking trace for this assistant message (kept within a tool-call turn, stripped between turns). */
+  /** DeepSeek thinking trace for this assistant message (sent back on every later request, as DeepSeek asks when tools are used). */
   reasoning_content?: string;
 }
 
@@ -55,6 +55,10 @@ export interface StreamRequest {
   maxTokens: number;
   signal?: AbortSignal;
   onDelta?: StreamCallbacks;
+  /** Give up when no data arrives for this long (keep-alive messages count as data). Default 120 s. */
+  idleTimeoutMs?: number;
+  /** Optional request fields the server accepts. Pass the same object each time so a rejected field is not sent again. */
+  flags?: BodyFlags;
   /** Injection point for tests. */
   fetchImpl?: typeof fetch;
   retryDelayMs?: number;
@@ -81,11 +85,15 @@ function abortError(): Error {
   return e;
 }
 
-interface BodyFlags {
+export interface BodyFlags {
   streamOptions: boolean;
   reasoningContent: boolean;
   reasoningEffort: boolean;
   thinkingParam: boolean;
+}
+
+export function defaultFlags(): BodyFlags {
+  return { streamOptions: true, reasoningContent: true, reasoningEffort: true, thinkingParam: true };
 }
 
 function serializeMessages(messages: ChatMessage[], keepReasoning: boolean): Record<string, unknown>[] {
@@ -157,7 +165,31 @@ interface ToolAcc {
   args: string;
 }
 
-async function streamOnce(req: StreamRequest, flags: BodyFlags, fetchImpl: typeof fetch): Promise<ChatResult> {
+/** What part of the answer has already been shown; after answer text or a tool call a request is not repeated. */
+interface Progress {
+  committed: boolean;
+}
+
+async function streamOnce(req: StreamRequest, flags: BodyFlags, fetchImpl: typeof fetch, progress: Progress): Promise<ChatResult> {
+  const idleMs = req.idleTimeoutMs ?? 120_000;
+  const idle = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const alive = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(() => idle.abort(), idleMs);
+  };
+  alive();
+  try {
+    return await streamBody({ ...req, signal: req.signal ? AbortSignal.any([req.signal, idle.signal]) : idle.signal }, flags, fetchImpl, progress, alive);
+  } catch (err) {
+    if (idle.signal.aborted && !req.signal?.aborted) throw new LlmError(`The DeepSeek API sent nothing for ${Math.round(idleMs / 1000)} s, so the request was stopped (DEEPCODE_TIMEOUT changes this limit).`, null, true);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function streamBody(req: StreamRequest, flags: BodyFlags, fetchImpl: typeof fetch, progress: Progress, alive: () => void): Promise<ChatResult> {
   let response: Response;
   try {
     response = await fetchImpl(req.apiUrl, {
@@ -183,28 +215,37 @@ async function streamOnce(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
   }
 
   const result: ChatResult = { content: '', reasoning: '', toolCalls: [], finishReason: null, usage: {} };
-  if (!response.body) return result;
+  if (!response.body) throw new LlmError('The DeepSeek API sent an empty response.', response.status, true);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   const toolAccs = new Map<number, ToolAcc>();
+  let ended = false;
+  let broken = 0;
 
   const handleLine = (line: string): void => {
     const trimmed = line.replace(/\r$/, '');
     if (!trimmed || trimmed.startsWith(':') || trimmed.startsWith('event:')) return;
     if (!trimmed.startsWith('data:')) return;
     const payload = trimmed.slice(5).trim();
+    if (payload === '[DONE]') ended = true;
     if (!payload || payload === '[DONE]') return;
     let chunk: unknown;
     try {
       chunk = JSON.parse(payload);
     } catch {
-      return; // ignore malformed keep-alives
+      broken++;
+      return;
     }
     const c = chunk as {
       usage?: unknown;
+      error?: { message?: string; code?: unknown } | string;
       choices?: Array<{ delta?: Record<string, unknown>; finish_reason?: string | null; message?: Record<string, unknown> }>;
     };
+    if (c.error) {
+      const text = typeof c.error === 'string' ? c.error : (c.error.message ?? 'unknown error');
+      throw new LlmError(`DeepSeek API error during the reply: ${text}`, null, true);
+    }
     if (c.usage) result.usage = parseUsage(c.usage);
     if (!Array.isArray(c.choices) || c.choices.length === 0) return;
     const choice = c.choices[0];
@@ -222,9 +263,11 @@ async function streamOnce(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
     }
     if (typeof delta.content === 'string' && delta.content) {
       result.content += delta.content;
+      progress.committed = true;
       req.onDelta?.onContentDelta?.(delta.content);
     }
     if (Array.isArray(delta.tool_calls)) {
+      progress.committed = true;
       for (const raw of delta.tool_calls as Array<Record<string, unknown>>) {
         const idx = typeof raw.index === 'number' ? raw.index : 0;
         const acc = toolAccs.get(idx) ?? { id: '', name: '', args: '' };
@@ -250,6 +293,7 @@ async function streamOnce(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      alive();
       buffer += decoder.decode(value, { stream: true });
       let nl: number;
       while ((nl = buffer.indexOf('\n')) !== -1) {
@@ -263,7 +307,7 @@ async function streamOnce(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
       for (const line of buffer.split('\n')) handleLine(line);
     }
   } catch (err) {
-    if (isAbortError(err)) throw err;
+    if (isAbortError(err) || err instanceof LlmError) throw err;
     throw new LlmError(`The connection to the DeepSeek API was interrupted (${(err as Error).message ?? 'stream error'}).`, null, true);
   } finally {
     try {
@@ -272,6 +316,9 @@ async function streamOnce(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
       // ignore
     }
   }
+
+  if (broken) throw new LlmError(`Part of the reply from the DeepSeek API was damaged (${broken} unreadable piece${broken === 1 ? '' : 's'}).`, null, true);
+  if (result.finishReason === null && !ended) throw new LlmError('The reply from the DeepSeek API stopped before it was complete.', null, true);
 
   const indexes = [...toolAccs.keys()].sort((a, b) => a - b);
   result.toolCalls = indexes.map((idx) => {
@@ -286,28 +333,30 @@ async function streamOnce(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
 }
 
 /**
- * Stream one assistant response. Retries transient failures (429/5xx/network)
- * before any output has been delivered; callers must not retry after partial
- * deltas were emitted.
+ * Stream one assistant response. Transient failures (429/5xx/network, a reply that
+ * breaks off) are retried only while no answer text or tool call has arrived.
  */
 export async function streamChat(req: StreamRequest): Promise<ChatResult> {
   const fetchImpl = req.fetchImpl ?? fetch;
-  const flags: BodyFlags = { streamOptions: true, reasoningContent: true, reasoningEffort: true, thinkingParam: true };
+  const flags = req.flags ?? defaultFlags();
   const maxAttempts = 3;
   const baseDelay = req.retryDelayMs ?? 800;
   let attempt = 0;
   let paramRetries = 0;
+  const progress: Progress = { committed: false };
 
   for (;;) {
     try {
-      return await streamOnce(req, flags, fetchImpl);
+      return await streamOnce(req, flags, fetchImpl, progress);
     } catch (err) {
       if (isAbortError(err)) throw err;
       if (!(err instanceof LlmError)) throw err;
 
       // Graceful degradation for optional request fields rejected with 400.
-      if (err.status === 400 && paramRetries < 4) {
-        const lower = err.message.toLowerCase();
+      // Not when the server says that it needs the reasoning: leaving it out would only hide the cause.
+      const lower = err.message.toLowerCase();
+      const wantsReasoning = lower.includes('reasoning_content') && /must|missing|required|pass(ed)? back/.test(lower);
+      if (err.status === 400 && paramRetries < 4 && !wantsReasoning) {
         let changed = false;
         if (flags.streamOptions && lower.includes('stream_options')) {
           flags.streamOptions = false;
@@ -329,7 +378,7 @@ export async function streamChat(req: StreamRequest): Promise<ChatResult> {
       }
 
       attempt++;
-      if (!err.retryable || attempt >= maxAttempts) throw err;
+      if (progress.committed || !err.retryable || attempt >= maxAttempts) throw err;
       await sleep(baseDelay * attempt, req.signal);
     }
   }

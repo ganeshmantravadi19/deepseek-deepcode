@@ -33,6 +33,9 @@ def main() -> int:
     readme = REPO / "README.md"
     if readme.is_file():
         shutil.copy2(readme, DEST / "README.md")
+    shutil.copy2(REPO / "LICENSE", DEST / "LICENSE")
+    # The licence file of the Python package itself: setuptools adds it to the wheel and the sdist.
+    shutil.copy2(REPO / "LICENSE", SDK / "LICENSE")
     files = sum(1 for _ in DEST.rglob("*") if _.is_file())
     print(f"Synced Node CLI into {DEST} ({files} files)")
     return 0

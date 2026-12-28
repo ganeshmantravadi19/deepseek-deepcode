@@ -13,7 +13,7 @@ your environment (or passed to :class:`DeepCode`).
 
 from .client import DeepCode, DeepCodeError, DeepCodeNotFoundError, RunResult, bundled_cli_path
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 __all__ = [
     "DeepCode",
     "DeepCodeError",

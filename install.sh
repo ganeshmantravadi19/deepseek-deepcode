@@ -6,6 +6,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE"
 
 rm -f deepseek-deepcode-*.tgz
+# The build needs TypeScript; no package scripts are run.
+[ -d node_modules/typescript ] || npm ci --ignore-scripts
 if [ "${1:-}" = "--skip-checks" ]; then
   echo "Building (checks skipped)..."
   npm run build

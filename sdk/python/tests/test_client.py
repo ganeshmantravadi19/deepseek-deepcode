@@ -6,8 +6,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from deepseek_deepcode import DeepCode, DeepCodeError, DeepCodeNotFoundError, RunResult, __version__, bundled_cli_path
 
@@ -27,7 +29,7 @@ class FakeCliTests(unittest.TestCase):
             self.dir,
             "ok.mjs",
             "import fs from 'node:fs';\n"
-            f"fs.writeFileSync({json.dumps(str(self.argv_log))}, JSON.stringify(process.argv.slice(2)));\n"
+            f"fs.writeFileSync({json.dumps(str(self.argv_log))}, JSON.stringify([...process.argv.slice(2), 'stdin:' + fs.readFileSync(0, 'utf8')]));\n"
             "console.log(JSON.stringify({status:'done', text:'pong', tools:[{name:'read_file', ok:true}], edits:['a.txt'], usage:{prompt_tokens:10}, cost_usd:0.001, model:'deepseek-flash', turns:1}));\n",
         )
         self.env_cli = write_script(
@@ -61,11 +63,38 @@ class FakeCliTests(unittest.TestCase):
         self.assertEqual(argv[:3], ["-p", "--json", "--cwd"])
         self.assertIn("--model", argv)
         self.assertIn("--auto-approve", argv)
-        self.assertEqual(argv[-2:], ["--", "say -p hello"])
+        self.assertEqual(argv[-1], "stdin:say -p hello")
         self.assertEqual(dc.ask("hi", auto_approve=False), "pong")
         argv2 = json.loads(self.argv_log.read_text(encoding="utf-8"))
         self.assertNotIn("--auto-approve", argv2)
-        self.assertEqual(argv2[-2:], ["--", "hi"])
+        self.assertEqual(argv2[-1], "stdin:hi")
+
+    def test_long_prompt_arrives_unchanged(self) -> None:
+        prompt = "x\r\ny\u4e16" + "z" * 100_000
+        DeepCode(cwd=str(self.dir), cli=str(self.ok_cli)).run(prompt)
+        self.assertEqual(json.loads(self.argv_log.read_text(encoding="utf-8"))[-1], "stdin:" + prompt)
+
+    def test_shell_setting_cannot_approve_writes(self) -> None:
+        cli = write_script(self.dir, "aa.mjs", "console.log(JSON.stringify({status:'done', text: String(process.env.DEEPCODE_AUTO_APPROVE)}));\n")
+        with mock.patch.dict(os.environ, {"DEEPCODE_AUTO_APPROVE": "1"}):
+            self.assertEqual(DeepCode(cwd=str(self.dir), cli=str(cli)).ask("x"), "undefined")
+
+    def test_unfinished_runs_are_not_ok(self) -> None:
+        for status in ("incomplete", "limit", "cancelled"):
+            cli = write_script(self.dir, f"{status}.mjs", f"console.log(JSON.stringify({{status:'{status}', text:'part'}})); process.exit(1);\n")
+            dc = DeepCode(cwd=str(self.dir), cli=str(cli))
+            res = dc.run("x")
+            self.assertFalse(res.ok)
+            self.assertEqual(res.text, "part")
+            with self.assertRaises(DeepCodeError):
+                dc.run("x", check=True)
+
+    def test_timeout_stops_the_run(self) -> None:
+        cli = write_script(self.dir, "slow.mjs", "setTimeout(() => {}, 60000);\n")
+        started = time.monotonic()
+        with self.assertRaisesRegex(DeepCodeError, "timed out"):
+            DeepCode(cwd=str(self.dir), cli=str(cli), timeout=1).run("x")
+        self.assertLess(time.monotonic() - started, 20)
 
     def test_no_plugins_flag(self) -> None:
         dc = DeepCode(cwd=str(self.dir), cli=str(self.ok_cli), plugins=False)
@@ -132,6 +161,13 @@ class BundledCliTests(unittest.TestCase):
             self.skipTest("node not available")
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertRegex(out.stdout.strip(), r"^deepcode \d+\.\d+\.\d+$")
+
+    def test_module_cli_prints_utf8(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cli = write_script(Path(tmp), "u.mjs", "console.log(JSON.stringify({status:'done', text:'\u4e16\u754c \u2713'}));\n")
+            env = {**os.environ, "DEEPCODE_CLI": str(cli), "PYTHONIOENCODING": "cp1252"}
+            out = subprocess.run([sys.executable, "-m", "deepseek_deepcode", "hi"], capture_output=True, timeout=30, env=env)
+        self.assertEqual(out.stdout.decode("utf-8").strip(), "\u4e16\u754c \u2713", out.stderr)
 
     def test_module_cli_version(self) -> None:
         out = subprocess.run([sys.executable, "-m", "deepseek_deepcode", "--version"], capture_output=True, text=True, timeout=30)

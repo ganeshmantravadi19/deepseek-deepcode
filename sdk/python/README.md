@@ -9,12 +9,12 @@ The package bundles the Node 24 CLI (`src/` + `plugins/`), so the only prerequis
 
 ```bash
 # from a built wheel (offline)
-pip install dist/deepseek_deepcode-1.0.0-py3-none-any.whl
+pip install dist/deepseek_deepcode-1.0.1-py3-none-any.whl
 
 # or from the package folder in editable mode
-cd deepcode/sdk/python && pip install -e .
+cd deepseek-deepcode/sdk/python && python scripts/sync_node.py && pip install -e .
 
-# or from PyPI once published (twine upload dist/*)
+# or from PyPI
 pip install deepseek-deepcode
 ```
 
@@ -38,17 +38,18 @@ print(dc.ask("Summarise this repository"))  # convenience: just the reply text
 ```
 
 Without `auto_approve=True`, file writes and shell commands are refused by the agent
-(it is told the user rejected them), so the run is read-only. Pass `auto_approve=True`
+(it is told the user rejected them), so the run is read-only; `DEEPCODE_AUTO_APPROVE` in your shell is
+ignored. Pass `auto_approve=True`
 only in trusted, sandboxed automation where the agent may edit files and run commands
 unattended. You can also pass `api_key="..."`, `model="deepseek-flash"`,
 `plugins=False`, `env={...}`, `timeout=600`, `cli="/path/to/src/cli.ts"`,
-`node="/path/to/node"`.
+`node="/path/to/node"`, `extra_args=[...]` (more CLI options, passed on as they are).
 
 ## Result object
 
 | Field | Meaning |
 |---|---|
-| `status` | `done`, `limit` (hit `DEEPCODE_MAX_ITERATIONS`), `cancelled`, or `error` |
+| `status` | `done`, `incomplete` (reply cut off or withheld), `limit` (hit `DEEPCODE_MAX_ITERATIONS`), `cancelled`, or `error`; `ok` is true only for `done` |
 | `text` | final assistant message |
 | `tools` | list of `{name, arguments, ok, display, result}` for every tool call |
 | `edits` | working-directory-relative paths written/edited this run |
@@ -56,7 +57,7 @@ unattended. You can also pass `api_key="..."`, `model="deepseek-flash"`,
 | `cost_usd` | estimated cost from the token counts and price env vars |
 | `model`, `turns`, `error`, `raw` | model id, number of user turns, error text, full JSON |
 
-`dc.run(..., check=True)` raises `DeepCodeError` when `status == "error"`.
+`dc.run(..., check=True)` raises `DeepCodeError` unless the status is `done`.
 
 ## CLI
 
@@ -71,10 +72,10 @@ deepseek-deepcode                         # launches the interactive TUI
 `dc.run(prompt)` executes:
 
 ```
-node <bundled>/node/src/cli.ts -p --json --cwd <cwd> [--model M] [--auto-approve] [--no-plugins] -- <prompt>
+node <bundled>/node/src/cli.ts -p --json --cwd <cwd> [--model M] [--auto-approve] [--no-plugins]
 ```
 
-and parses the single JSON object printed to stdout. Set `DEEPCODE_CLI` to use a
+with the prompt on standard input, and parses the single JSON object printed to stdout. Set `DEEPCODE_CLI` to use a
 different checkout of the Node CLI instead of the bundled copy.
 
 ## Environment
@@ -82,6 +83,7 @@ different checkout of the Node CLI instead of the bundled copy.
 - `DEEPSEEK_API_KEY` (required), `DEEPCODE_MODEL`, `DEEPCODE_THINKING`, `DEEPCODE_MAX_TOKENS`, `DEEPCODE_MAX_ITERATIONS`
 - `DEEPCODE_API_URL` (e.g. a proxy or mock endpoint), `DEEPCODE_PRICE_*` for cost estimates
 - `DEEPCODE_NODE`, `DEEPCODE_CLI`, `DEEPCODE_HOME` (history and user plugins), `DEEPCODE_NO_PLUGINS=1`
+- `DEEPCODE_TIMEOUT` (seconds without data before a request counts as lost), `DEEPCODE_PASS_KEYS`, `DEEPCODE_ALLOW_PRIVATE_URLS`
 - `A2A_API_KEY` for the `a2a_send_message` tool
 
 ## Plugins
@@ -89,7 +91,8 @@ different checkout of the Node CLI instead of the bundled copy.
 The SDK bundles the `graphics` (SVG/ASCII charts + chart-craft skill) and `gpu`
 (GPU status, GPU memory fit estimator + gpu-tuning skill) plugins. Install them for
 the CLI with `deepcode plugins install graphics` / `deepcode plugins install gpu`, or
-place `*.plugin.{mjs,json}` files in `~/.deepcode/plugins` or `<cwd>/.deepcode/plugins`.
+place `*.plugin.{mjs,json}` files in `~/.deepcode/plugins` or `<cwd>/.deepcode/plugins`
+(the latter load only after `deepcode plugins trust`).
 Disable a plugin for a project with `.deepcode/plugins.json` (`{"disabled": ["gpu"]}`).
 
 ## Development

@@ -5,7 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fetchJson, fetchText, mergedSignal, trimSnippet } from './net.ts';
+import { fetchJson, fetchText, mergedSignal, publicFetch, trimSnippet } from './net.ts';
 import { normalizeUrl } from './web.ts';
 import { ToolError, type ToolDef } from './types.ts';
 
@@ -373,8 +373,7 @@ export const headerAuditTool: ToolDef<HeaderArgs> = {
     const target = normalizeUrl(args.url);
     let res: Response;
     try {
-      res = await fetch(target, {
-        redirect: 'follow',
+      res = await publicFetch(target, {
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; deepcode-header-audit/0.1)',
           Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
@@ -382,7 +381,7 @@ export const headerAuditTool: ToolDef<HeaderArgs> = {
         signal: mergedSignal(rt.signal, 20_000),
       });
     } catch (e) {
-      if ((e as Error).name === 'AbortError') throw e;
+      if ((e as Error).name === 'AbortError' || e instanceof ToolError) throw e;
       throw new ToolError(`Could not fetch ${target}: ${(e as Error).message}`);
     }
     // Drain a small amount of the body so the connection can close cleanly, then cancel.

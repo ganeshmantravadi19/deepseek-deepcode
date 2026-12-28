@@ -2,7 +2,7 @@
  * Change an existing .docx or .xlsx in place. Only the touched text or cells are rewritten in the XML;
  * every other part of the file (images, charts, styles, macros) is copied byte for byte.
  */
-import { all, child, esc, parseXml, relations } from './xml.ts';
+import { all, checkXml, child, esc, parseXml, relations } from './xml.ts';
 import { colName, isoToSerial, isDateFormat, type Cell } from './xlsx.ts';
 import { ZipFile } from './zip.ts';
 
@@ -86,9 +86,19 @@ export function editDocx(buf: Buffer, edits: TextEdit[]): Buffer {
     if (!real) throw new Error(`${label} is not in the document. "find" must be plain text from one paragraph, without Markdown marks such as # or |`);
     if (real > 1 && !e.all) throw new Error(`${label} appears ${real} times. Give a longer "find", or "all": true to change every one`);
     if (real > 1 && e.insert_after !== undefined) throw new Error(`${label} appears ${real} times; "insert_after" needs a "find" that appears once`);
-    // From the back, so earlier positions stay valid.
-    for (const h of hits.reverse()) {
-      let xml = parts.get(h.part)!;
+    const changes = new Map<string, Array<[number, number, string]>>();
+    const change = (part: string, from: number, to: number, text: string): void => {
+      if (!changes.has(part)) changes.set(part, []);
+      changes.get(part)!.push([from, to, text]);
+    };
+    const groups = new Map<Para, typeof hits>();
+    for (const h of hits) {
+      if (!groups.has(h.p)) groups.set(h.p, []);
+      groups.get(h.p)!.push(h);
+    }
+    for (const [p, found] of groups) {
+      const h = found[0];
+      const xml = parts.get(h.part)!;
       if (e.insert_after !== undefined) {
         if (h.p.fallback) continue;
         const src = xml.slice(h.p.start, h.p.end);
@@ -97,31 +107,41 @@ export function editDocx(buf: Buffer, edits: TextEdit[]): Buffer {
         const rPr = /<w:r(?=[\s>])[^>]*>\s*(<w:rPr>[^]*?<\/w:rPr>)?/.exec(src)?.[1] ?? '';
         const added = e.insert_after.split('\n').filter((l) => l.trim()).map((l) => `<w:p>${pPr}<w:r>${rPr}${wt(l)}</w:r></w:p>`);
         if (!added.length) throw new Error('"insert_after" is empty.');
-        parts.set(h.part, xml.slice(0, h.p.end) + added.join('') + xml.slice(h.p.end));
+        change(h.part, p.end, p.end, added.join(''));
         continue;
       }
-      const from = h.at;
-      const to = h.at + e.find.length;
+      // Each piece of text is rewritten once, with every match in it: a match can start and end inside different pieces.
+      const placed = new Set<number>();
       let pos = 0;
-      let placed = false;
-      const changes: Array<[number, number, string]> = [];
-      for (const b of h.p.bits) {
+      for (const b of p.bits) {
         const [s, t] = [pos, pos + b.text.length];
         pos = t;
-        if (t <= from || s >= to) continue;
+        const mine = found.filter((x) => t > x.at && s < x.at + want.length);
+        if (!mine.length) continue;
         if (b.fixed) {
-          changes.push([b.from, b.to, '']);
+          change(h.part, b.from, b.to, '');
           continue;
         }
-        const keep = [b.text.slice(0, Math.max(0, from - s)), b.text.slice(Math.min(b.text.length, to - s))];
-        changes.push([b.from, b.to, wt(keep[0] + (placed ? '' : e.replace!) + keep[1])]);
-        placed = true;
+        let text = '';
+        let done = s;
+        for (const x of mine) {
+          text += b.text.slice(done - s, Math.max(done, x.at) - s);
+          if (!placed.has(x.at)) text += e.replace!;
+          placed.add(x.at);
+          done = Math.min(t, x.at + want.length);
+        }
+        change(h.part, b.from, b.to, wt(text + b.text.slice(done - s)));
       }
-      if (!placed) throw new Error(`${label} is only a tab or line break and cannot be replaced`);
-      for (const [a, b, s] of changes.reverse()) xml = xml.slice(0, a) + s + xml.slice(b);
-      parts.set(h.part, xml);
+      if (placed.size < found.length) throw new Error(`${label} is only a tab or line break and cannot be replaced`);
+    }
+    for (const [part, list] of changes) {
+      // From the back, so earlier positions stay valid.
+      let xml = parts.get(part)!;
+      for (const [a, b, s] of list.sort((x, y) => y[0] - x[0])) xml = xml.slice(0, a) + s + xml.slice(b);
+      parts.set(part, xml);
     }
   }
+  for (const [n, x] of parts) if (x !== zip.text(n)) checkXml(x, n);
   return zip.with(new Map([...parts].filter(([n, x]) => x !== zip.text(n))));
 }
 
@@ -291,6 +311,7 @@ export function editXlsx(buf: Buffer, cells: CellEdit[], append: RowsEdit[]): Bu
     changes.set('[Content_Types].xml', zip.text('[Content_Types].xml')!.replace(/<Override\b[^>]*calcChain[^>]*\/>/i, ''));
     changes.set(relName, zip.text(relName)!.replace(/<Relationship\b[^>]*calcChain[^>]*\/>/i, ''));
   }
+  for (const [n, x] of changes) if (x !== null) checkXml(x, n);
   return zip.with(changes);
 }
 

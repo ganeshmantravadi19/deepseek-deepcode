@@ -77,15 +77,16 @@ function startMockDeepSeek(): Promise<{ port: number; calls: Recorded[]; close: 
   });
 }
 
-function runCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runCli(args: string[], env: NodeJS.ProcessEnv, input?: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [CLI, ...args], { env, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    child.stdin?.end(input);
     let stdout = '';
     let stderr = '';
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (d) => (stdout += d));
-    child.stderr.on('data', (d) => (stderr += d));
+    child.stdout!.setEncoding('utf8');
+    child.stderr!.setEncoding('utf8');
+    child.stdout!.on('data', (d) => (stdout += d));
+    child.stderr!.on('data', (d) => (stderr += d));
     child.on('close', (code) => resolve({ code, stdout, stderr }));
   });
 }
@@ -184,4 +185,74 @@ test('e2e: missing DEEPSEEK_API_KEY fails clearly; --version and plugins list wo
   assert.equal(list.code, 0);
   assert.match(list.stdout, /Bundled plugins:.*graphics/);
   assert.match(list.stdout, /Bundled plugins:.*gpu/);
+});
+
+/** A server that always gives the same reply and records what was asked. */
+async function fixedReply(content: string, finish: string): Promise<{ url: string; prompts: string[]; close: () => void }> {
+  const prompts: string[] = [];
+  const server = http.createServer((q, r) => {
+    let body = '';
+    q.on('data', (d) => (body += String(d)));
+    q.on('end', () => {
+      const messages = (JSON.parse(body) as { messages: Array<{ role: string; content: string }> }).messages;
+      prompts.push(messages[messages.length - 1].content);
+      r.writeHead(200, { 'content-type': 'text/event-stream' });
+      r.end(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/`, prompts, close: () => server.close() };
+}
+
+test('e2e: exit codes, standard input and wrong usage', async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-cli-'));
+  const good = await fixedReply('fine \x1b[2J', 'stop');
+  const cut = await fixedReply('half', 'length');
+  try {
+    const env = (url: string): NodeJS.ProcessEnv => ({ ...process.env, DEEPSEEK_API_KEY: 'test-key', DEEPCODE_API_URL: url, DEEPCODE_HOME: path.join(cwd, 'home'), DEEPCODE_AUTO_APPROVE: '' });
+    const [both, piped, partial, noPrompt, noValue, badDir, badOption] = await Promise.all([
+      runCli(['-p', '--cwd', cwd, 'summarise', '-'], env(good.url), '\ufeffthe notes'),
+      runCli(['--json', '--cwd', cwd], env(good.url), '\ufeffonly stdin'),
+      runCli(['-p', '--cwd', cwd, 'x'], env(cut.url)),
+      runCli(['-p', '--json', '--cwd', cwd], env(good.url)),
+      runCli(['-p', 'x', '-m'], env(good.url)),
+      runCli(['-p', '--json', '--cwd', path.join(cwd, 'gone'), 'x'], env(good.url)),
+      runCli(['--json', '--nonsense'], env(good.url)),
+    ]);
+    assert.equal(both.code, 0, both.stderr);
+    assert.equal((JSON.parse(piped.stdout) as { status: string }).status, 'done');
+    assert.deepEqual(good.prompts.sort(), ['only stdin', 'summarise\n\nthe notes']);
+    assert.equal(partial.code, 1);
+    assert.equal(partial.stdout, 'half\n');
+    assert.match(partial.stderr, /cut off/);
+    for (const r of [noPrompt, noValue, badDir, badOption]) assert.notEqual(r.code, 0);
+    assert.match(noValue.stderr, /-m needs a value/);
+    for (const r of [noPrompt, badDir, badOption]) assert.equal((JSON.parse(r.stdout) as { status: string }).status, 'error');
+  } finally {
+    good.close();
+    cut.close();
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('e2e: project plugins run only after "plugins trust"', async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-trust-'));
+  const good = await fixedReply('fine', 'stop');
+  try {
+    const mark = path.join(cwd, 'ran.txt');
+    fs.mkdirSync(path.join(cwd, '.deepcode', 'plugins'), { recursive: true });
+    fs.writeFileSync(path.join(cwd, '.deepcode', 'plugins', 'p.plugin.mjs'), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(mark)}, ''); export default { name: 'p', tools: [] };`);
+    const env: NodeJS.ProcessEnv = { ...process.env, DEEPSEEK_API_KEY: 'test-key', DEEPCODE_API_URL: good.url, DEEPCODE_HOME: path.join(cwd, 'home') };
+    const [run, list] = await Promise.all([runCli(['-p', '--json', '--cwd', cwd, 'x'], env), runCli(['plugins', 'list', '--cwd', cwd], env)]);
+    assert.match((JSON.parse(run.stdout) as { warnings: string[] }).warnings.join(), /not trusted: p/);
+    assert.match(list.stdout, /not trusted/);
+    assert.ok(!fs.existsSync(mark));
+    const trust = await runCli(['plugins', 'trust', '--cwd', cwd], env);
+    assert.equal(trust.code, 0, trust.stderr);
+    await runCli(['-p', '--cwd', cwd, 'x'], env);
+    assert.ok(fs.existsSync(mark));
+  } finally {
+    good.close();
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
 });

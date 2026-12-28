@@ -18,7 +18,7 @@ const enc = new TextEncoder();
 function sse(chunks: Array<unknown | string>, status = 200): Response {
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      for (const c of chunks) controller.enqueue(enc.encode(`data: ${typeof c === 'string' ? c : JSON.stringify(c)}\n\n`));
+      for (const c of [...chunks, '[DONE]']) controller.enqueue(enc.encode(`data: ${typeof c === 'string' ? c : JSON.stringify(c)}\n\n`));
       controller.close();
     },
   });

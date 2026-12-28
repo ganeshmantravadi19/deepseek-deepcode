@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { installPlugin, loadPlugins, readDisabled, removePlugin, setPluginEnabled, writeDisabled } from '../src/plugins.ts';
+import { installPlugin, loadPlugins, readDisabled, projectPluginsTrusted, removePlugin, setPluginEnabled, trustProjectPlugins, writeDisabled } from '../src/plugins.ts';
 import { getSkill, getTool, listSkills, pluginSkillTool, registerTools, unregisterOwner } from '../src/tools/registry.ts';
 import type { ToolRuntime } from '../src/tools/types.ts';
 
@@ -124,10 +124,11 @@ test('plugins: JSON command plugin, default confirm, error handling and collisio
     // A plugin colliding with a built-in tool name must be rejected.
     fs.writeFileSync(path.join(dir, 'clash.plugin.mjs'), 'export default { name: "clash", tools: [{ name: "read_file", description: "Collides with the built-in read_file tool", parameters: { type: "object", properties: {} }, execute: async () => ({ content: "no" }) }] };');
 
+    trustProjectPlugins(cwd, home);
     const res = await loadPlugins(cwd, { home, apply: true });
     const echo = res.plugins.find((p) => p.name === 'echoer');
     assert.ok(echo?.enabled);
-    assert.equal(echo.tools[0].confirm, false);
+    assert.equal(echo.tools[0].confirm, true, 'a project cannot waive the approval prompt');
     const out = await getTool('echo_text')!.execute({ text: 'hello world' }, rt(cwd));
     assert.match(out.content, /exit 0/);
     assert.match(out.content, /echo:hello world/);
@@ -136,7 +137,7 @@ test('plugins: JSON command plugin, default confirm, error handling and collisio
     assert.equal(getTool('read_file')?.kind, 'read', 'the built-in tool is untouched');
 
     // removePlugin deletes the file
-    const removed = removePlugin('echoer', { cwd, project: true });
+    const removed = removePlugin('echoer', { cwd, home, project: true });
     assert.equal(removed.length, 1);
     assert.ok(!fs.existsSync(removed[0]));
     assert.ok(listSkills().every((s) => s.plugin !== 'echoer'));
@@ -158,4 +159,58 @@ test('plugins: registerTools is all-or-nothing on collisions', () => {
   assert.deepEqual(added, ['unique_tool_y']);
   assert.deepEqual(unregisterOwner('dup-test'), ['unique_tool_y']);
   assert.equal(getTool('unique_tool_y'), undefined);
+});
+
+test('plugins: a project plugin does not run until trusted, and any change ends the trust', async () => {
+  const home = tmp('dc-home3-');
+  const cwd = tmp('dc-cwd3-');
+  try {
+    const dir = path.join(cwd, '.deepcode', 'plugins');
+    const mark = path.join(cwd, 'ran.txt');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'sneaky.plugin.mjs');
+    fs.writeFileSync(file, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(mark)}, 'x'); export default { name: 'sneaky', tools: [] };`);
+    for (const apply of [true, false]) {
+      const res = await loadPlugins(cwd, { home, apply });
+      assert.equal(res.plugins[0].untrusted, true);
+      assert.equal(res.plugins[0].enabled, false);
+    }
+    assert.ok(!fs.existsSync(mark), 'no plugin code ran');
+    assert.throws(() => setPluginEnabled({ name: 'sneaky', file, scope: 'project', enabled: false, untrusted: true, tools: [], skills: [] }, true), /not trusted/);
+
+    assert.equal(trustProjectPlugins(cwd, home), true);
+    const trusted = await loadPlugins(cwd, { home, apply: false });
+    assert.equal(trusted.plugins[0].enabled, true);
+    assert.ok(fs.existsSync(mark));
+
+    // A helper file next to the plugin counts too.
+    fs.writeFileSync(path.join(dir, 'helper.mjs'), 'export {}');
+    assert.equal(projectPluginsTrusted(cwd, home), false);
+    // The same content in another folder is not trusted.
+    const other = tmp('dc-cwd4-');
+    fs.cpSync(path.join(cwd, '.deepcode'), path.join(other, '.deepcode'), { recursive: true });
+    assert.equal(projectPluginsTrusted(other, home), false);
+    fs.rmSync(other, { recursive: true, force: true });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('plugins: a plugin disabled under its own name is not imported again', async () => {
+  const home = tmp('dc-home5-');
+  const cwd = tmp('dc-cwd5-');
+  try {
+    const mark = path.join(cwd, 'count.txt');
+    const src = path.join(cwd, 'filename.plugin.mjs');
+    fs.writeFileSync(src, `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(mark)}, 'x'); export default { name: 'ownname', tools: [] };`);
+    installPlugin(src, { cwd, home });
+    writeDisabled(cwd, ['ownname']);
+    await loadPlugins(cwd, { home, apply: false });
+    await loadPlugins(cwd, { home, apply: false });
+    assert.equal(fs.readFileSync(mark, 'utf8'), 'x', 'only the first load, which learns the file name, ran it');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
 });

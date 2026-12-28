@@ -1,6 +1,6 @@
 {
   "name": "deepseek-deepcode",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Zero-dependency terminal coding agent for DeepSeek. Reads, edits and runs code under your approval, with streamed thinking, colored diffs, persistent task memory and plugins.",
   "homepage": "https://github.com/ganeshmantravadi19/deepseek-deepcode#readme",
   "repository": {

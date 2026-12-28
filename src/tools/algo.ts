@@ -263,8 +263,9 @@ function graphOp(args: Record<string, unknown>): string {
     const comps = tarjanScc(nodes, edges);
     const selfLoops = new Set(edges.filter((e) => e.from === e.to).map((e) => e.from));
     const interesting = comps.filter((c) => c.length > 1 || selfLoops.has(c[0]));
-    if (!interesting.length) return `No strongly connected components larger than one node among ${nodes.length} nodes.`;
-    return `Strongly connected components (${interesting.length}):\n${interesting.map((c, i) => `  ${i + 1}. {${c.join(', ')}}`).join('\n')}`;
+    const single = comps.filter((c) => !interesting.includes(c)).map((c) => c[0]);
+    if (!interesting.length) return `No strongly connected components larger than one node: each of the ${nodes.length} nodes is a component of its own.`;
+    return `Strongly connected components (${comps.length} in total, ${interesting.length} with a cycle):\n${interesting.map((c, i) => `  ${i + 1}. {${c.join(', ')}}`).join('\n')}${single.length ? `\n  Single nodes, each a component of its own: ${single.join(', ')}` : ''}`;
   }
   if (op === 'connected_components') {
     const adj = adjacency(nodes, edges, false);

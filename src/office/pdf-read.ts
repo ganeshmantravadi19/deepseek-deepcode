@@ -288,6 +288,8 @@ class Pdf {
   locked = false;
   private trailer: Dict = new Map();
   undecoded = 0;
+  /** Set when a stream ends too early: some of its content is lost. */
+  cut = false;
 
   constructor(src: string, password?: string) {
     const packed: Stream[] = [];
@@ -317,7 +319,10 @@ class Pdf {
           if (src[start] === '\n') start++;
           const len = this.get(v.get('Length'));
           let end = typeof len === 'number' && len >= 0 && /^\s*endstream/.test(src.slice(start + len, start + len + 20)) ? start + len : src.indexOf('endstream', start);
-          if (end < 0) end = src.length;
+          if (end < 0) {
+            end = src.length;
+            this.cut = true;
+          }
           v = new Stream(v, src.slice(start, end), Number(m[1]), Number(m[2]));
           lex.p = end;
           const type = v.dict.get('Type');
@@ -460,6 +465,11 @@ class Pdf {
       const name = f instanceof Name ? f.n : '';
       if (name === 'FlateDecode' || name === 'Fl') {
         const o = { finishFlush: constants.Z_SYNC_FLUSH, maxOutputLength: MAX_INFLATED };
+        try {
+          inflateSync(buf, { maxOutputLength: MAX_INFLATED });
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'Z_DATA_ERROR' || !/check/.test((e as Error).message)) this.cut = true;
+        }
         try {
           buf = inflateSync(buf, o);
         } catch {
@@ -639,6 +649,51 @@ class Pdf {
     return layout(pieces);
   }
 
+  /** Filled-in form fields and written comments: they are not part of the page's own text. */
+  pageExtras(page: Dict): string[] {
+    const list = this.get(page.get('Annots'));
+    if (!Array.isArray(list) || this.locked) return [];
+    const say = (o: Obj | undefined): string => {
+      const v = this.get(o);
+      if (v instanceof Name) return v.n;
+      if (Array.isArray(v)) return v.map(say).filter(Boolean).join(', ');
+      if (!(v instanceof Str)) return '';
+      if (v.s.startsWith('\xfe\xff')) return Buffer.from(v.s.slice(2, 2 + ((v.s.length - 2) & ~1)), 'latin1').swap16().toString('utf16le');
+      return v.s.startsWith('\xef\xbb\xbf') ? Buffer.from(v.s.slice(3), 'latin1').toString('utf8') : v.s;
+    };
+    const out: string[] = [];
+    for (const item of list.slice(0, 5000)) {
+      const d = this.dict(item);
+      const type = say(d.get('Subtype'));
+      if (type === 'Widget') {
+        // A field can be split over several levels; the value and the name may sit above.
+        const up = (key: string): Obj | undefined => {
+          let x = d;
+          for (let i = 0; i < 20 && x.size; i++, x = this.dict(x.get('Parent'))) if (x.has(key)) return x.get(key);
+          return undefined;
+        };
+        const kind = say(up('FT'));
+        const name = say(up('TU')) || say(up('T')) || 'field';
+        if (kind === 'Btn') {
+          const state = say(d.get('AS'));
+          if (state) out.push(`[${state === 'Off' ? ' ' : 'x'}] ${name}${state === 'Off' || /^(yes|on|1)$/i.test(state) ? '' : ` = ${state}`}`);
+        } else {
+          const value = say(up('V')).trim();
+          if (value) out.push(`${name}: ${value}`);
+        }
+      } else if (type !== 'Link' && type !== 'Popup') {
+        const note = say(d.get('Contents')).trim();
+        if (note) out.push(`${type === 'FreeText' ? 'text box' : 'comment'}: ${note}`);
+      }
+    }
+    return [...new Set(out)];
+  }
+
+  hasAnnotations(page: Dict): boolean {
+    const list = this.get(page.get('Annots'));
+    return Array.isArray(list) && list.some((x) => ['Widget', 'FreeText', 'Text'].includes((this.get(this.dict(x).get('Subtype')) as Name | null)?.n ?? ''));
+  }
+
   private run(src: string, res: Dict, ctm: Matrix, out: Piece[], depth: number): void {
     const lex = new Lexer(src);
     const fonts = this.dict(res.get('Font'));
@@ -814,7 +869,8 @@ export function parsePages(spec: string | undefined, total: number): number[] {
 }
 
 export interface PdfText {
-  pages: Array<{ n: number; text: string }>;
+  /** `extras`: form values and comments. */
+  pages: Array<{ n: number; text: string; extras?: string[] }>;
   notes: string[];
   total: number;
   /** For a locked file: an unlocked copy. */
@@ -829,24 +885,34 @@ export function loadPdf(buf: Buffer, pages?: string, password?: string): PdfText
   if (!all.length) throw new Error('no pages found; the PDF is damaged');
   const notes: string[] = [];
   const out: PdfText['pages'] = [];
+  const cutPages: number[] = [];
+  if (pdf.cut) notes.push('the file is damaged or cut off; text may be missing on any page');
+  let hidden = false;
   for (const n of parsePages(pages, all.length)) {
     let text = '';
+    let extras: string[] = [];
+    pdf.cut = false;
     try {
       text = pdf.pageText(all[n - 1]);
+      extras = pdf.pageExtras(all[n - 1]);
+      hidden ||= pdf.locked && pdf.hasAnnotations(all[n - 1]);
     } catch (e) {
       notes.push(`page ${n} could not be read: ${(e as Error).message}`);
       continue;
     }
-    out.push({ n, text });
+    if (pdf.cut) cutPages.push(n);
+    out.push(extras.length ? { n, text, extras } : { n, text });
   }
+  if (cutPages.length) notes.push(`page(s) ${cutPages.join(', ')}: the content is damaged and stops early, so text is missing there`);
+  if (hidden) notes.push('form fields and comments of a password-protected file are not shown');
   if (pdf.undecoded) notes.push(`${pdf.undecoded} character(s) shown as \ufffd: the PDF does not say which letters they are`);
   return { pages: out, notes, total: all.length, plain: pdf.locked ? () => pdf.plain() : undefined };
 }
 
 export function renderPdf(p: PdfText): { text: string; notes: string[] } {
-  const empty = p.pages.filter((x) => !x.text).map((x) => x.n);
+  const empty = p.pages.filter((x) => !x.text && !x.extras).map((x) => x.n);
   const notes = empty.length ? [...p.notes, `no text on page(s) ${empty.join(', ')}: blank, or scanned images`] : p.notes;
-  return { text: p.pages.map((x) => `--- page ${x.n} of ${p.total} ---\n${x.text}`).join('\n\n'), notes };
+  return { text: p.pages.map((x) => `--- page ${x.n} of ${p.total} ---\n${[x.text, x.extras ? `Form fields and comments:\n${x.extras.map((s) => `- ${s}`).join('\n')}` : ''].filter(Boolean).join('\n\n')}`).join('\n\n'), notes };
 }
 
 export function readPdf(buf: Buffer, pages?: string, password?: string): { text: string; notes: string[]; total: number } {
