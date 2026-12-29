@@ -2,11 +2,12 @@
  * run_command: run a shell command in the working directory, streaming its
  * output and returning a capped transcript to the model.
  */
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions, type StdioOptions } from 'node:child_process';
 import path from 'node:path';
 import { capture, childEnv, type Captured } from '../proc.ts';
+import { exitFile, stopCommand, type Jobs } from '../jobs.ts';
 import { fmtDuration } from '../usage.ts';
-import { ToolError, type ToolDef } from './types.ts';
+import { ToolError, type ToolDef, type ToolRuntime } from './types.ts';
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
 export const MAX_TIMEOUT_MS = 600_000;
@@ -25,15 +26,32 @@ function checkedCommand(command: unknown): { command: string; cmd: boolean } {
   return { command: text, cmd };
 }
 
-function start(command: string, cmd: boolean, cwd: string): ChildProcess {
-  const options = { cwd, env: childEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'] };
+/**
+ * A second Node runs a background command, for two reasons. It leaves the exit code in a file, for a later deepcode. And
+ * Windows ends the programs that Node started together with Node, unless they are detached; detached ones have no
+ * console, so each program they start opens a window. The second Node is detached and gives the command a hidden console.
+ */
+function keepRunning(log: string, file: string, args: string[], options: SpawnOptions): ChildProcess {
+  const { shell, windowsVerbatimArguments } = options;
+  const runner = `const [exitFile, file, args, options] = JSON.parse(process.env.DEEPCODE_JOB); delete process.env.DEEPCODE_JOB;
+    const end = (code) => { process.exitCode = code; require('node:fs').writeFileSync(exitFile, String(code), { mode: 0o600 }); };
+    const child = require('node:child_process').spawn(file, args, { ...options, windowsHide: true, stdio: ['ignore', 1, 2] });
+    child.on('error', (e) => { console.error(e.message); end(127); }).on('exit', (code) => end(code ?? 1));`;
+  return spawn(process.execPath, ['-e', runner], { ...options, shell: false, windowsVerbatimArguments: false, detached: true, env: { ...options.env, DEEPCODE_JOB: JSON.stringify([exitFile(log), file, args, { shell, windowsVerbatimArguments }]) } });
+}
+
+/** PYTHONUNBUFFERED: Python otherwise holds its output back until it ends, so a long script looks stuck. */
+function start(command: string, cmd: boolean, cwd: string, background?: { fd: number; log: string }): ChildProcess {
+  const output = background?.fd ?? 'pipe';
+  const options = { cwd, env: { PYTHONUNBUFFERED: '1', GIT_OPTIONAL_LOCKS: '0', ...childEnv() }, windowsHide: true, stdio: ['ignore', output, output] as StdioOptions };
   const shell = process.env.DEEPCODE_SHELL?.trim();
-  if (!cmd) return spawn(command, { ...options, shell: shell || true, detached: process.platform !== 'win32' });
+  const run = background ? (f: string, a: string[], o: SpawnOptions): ChildProcess => keepRunning(background.log, f, a, o) : spawn;
+  if (!cmd) return run(command, [], { ...options, shell: shell || true, detached: process.platform !== 'win32' });
   // cmd.exe writes in an old code page (é becomes \ufffd) unless its console was set to UTF-8 before it started. So one
   // cmd.exe sets that, in the hidden window of its own, and starts a second one for the command. The command goes through
   // a variable that is filled in after parsing (!…!), so its quotes, pipes and & reach the second one as written.
   const file = shell || process.env.ComSpec || 'cmd.exe';
-  return spawn(file, ['/v:on', '/d', '/s', '/c', `"chcp 65001>nul&"${file}" /d /s /c "!DEEPCODE_COMMAND!""`], { ...options, env: { ...options.env, DEEPCODE_COMMAND: command }, windowsVerbatimArguments: true });
+  return run(file, ['/v:on', '/d', '/s', '/c', `"chcp 65001>nul&"${file}" /d /s /c "!DEEPCODE_COMMAND!""`], { ...options, env: { ...options.env, DEEPCODE_COMMAND: command }, windowsVerbatimArguments: true });
 }
 
 export function capOutput(text: string): string {
@@ -86,10 +104,78 @@ export const runCommandTool: ToolDef<RunArgs> = {
     if (r.background) notes.push('a background program it started may still be running; its later output is not captured');
     const header = [r.code === null ? `exit ${r.signal ?? 'unknown'}` : `exit code ${r.code}`, fmtDuration(r.ms), ...notes].join(' · ');
     const body = r.output.trim() === '' ? '(no output)' : capOutput(r.output.replace(/\s+$/, ''));
+    // Quoting breaks inline scripts, above all in cmd.exe; models then try variant after variant.
+    const hint = r.code !== 0 && /\b(python[\d.]*|py|node)(\.exe)?"?\s[^|&]*-(c|e|p)\s/i.test(command) && /SyntaxError/.test(r.output) ? '\nThe quoting of an inline script often breaks like this. Write the script to a file with write_file and run that file.' : '';
     return {
-      content: `[${header}]\n${r.dropped > 0 ? `… [${r.dropped} earlier characters dropped] …\n` : ''}${body}`,
+      content: `[${header}]\n${r.dropped > 0 ? `… [${r.dropped} earlier characters dropped] …\n` : ''}${body}${hint}`,
       display: r.cancelled ? `run_command cancelled · ${fmtDuration(r.ms)}` : r.timedOut ? `run_command timed out after ${fmtDuration(timeoutMs)}` : `run_command · exit ${r.code ?? r.signal ?? '?'} · ${fmtDuration(r.ms)}`,
       ok: r.code === 0 && !r.timedOut && !r.cancelled,
+    };
+  },
+};
+
+function jobsOf(rt: ToolRuntime): Jobs {
+  if (!rt.jobs) throw new ToolError('Background commands are not available here.');
+  return rt.jobs;
+}
+
+export const runBackgroundTool: ToolDef<{ command: string }> = {
+  name: 'run_background',
+  description:
+    'Start a shell command that runs on in the background and return at once with its id. Use it for anything that may take longer than a few minutes (training, long test suites, downloads) or that does not end by itself (a development server). Output goes to a log; read it with background_status. The user must approve it. Do not use "start /b", "&" or nohup in run_command for this.',
+  parameters: {
+    type: 'object',
+    properties: { command: { type: 'string', description: 'The shell command to run.' } },
+    required: ['command'],
+  },
+  kind: 'exec',
+  confirm: true,
+  summarize: (a) => (a.command ?? '').split('\n')[0].slice(0, 80),
+  async preview(args) {
+    return { kind: 'command', title: 'run_background', command: checkedCommand(args.command).command };
+  },
+  async execute(args, rt) {
+    const { command, cmd } = checkedCommand(args.command);
+    const jobs = jobsOf(rt);
+    try {
+      const job = await jobs.start(command, (fd, log) => start(command, cmd, rt.cwd, { fd, log }));
+      return {
+        content: `${job.id} started. Log: ${job.log}\nIt runs on while you work, also after deepcode ends. You are told when it ends during a request. To look or wait: background_status. To stop it: run_command with ${stopCommand(job)}`,
+        display: `run_background · ${job.id} started`,
+        ok: true,
+      };
+    } catch (e) {
+      throw new ToolError(`Failed to start command: ${(e as Error).message}`);
+    }
+  },
+};
+
+export const backgroundStatusTool: ToolDef<{ id?: string; wait_seconds?: number }> = {
+  name: 'background_status',
+  description:
+    'Show the commands started with run_background: whether they still run, how they ended and the end of their output. With "id" and "wait_seconds" (max 600) it waits until that one ends or the time is up. When the rest of the work depends on a command that needs much longer, do not keep waiting: tell the user what runs and how far it is, and end your reply.',
+  parameters: {
+    type: 'object',
+    properties: {
+      id: { type: 'string', description: 'Id such as "J1" (default: all).' },
+      wait_seconds: { type: 'integer', description: 'Wait up to this long for it to end (default 0).' },
+    },
+  },
+  kind: 'read',
+  confirm: false,
+  summarize: (a) => `${a.id ?? 'all'}${a.wait_seconds ? ` · waits up to ${a.wait_seconds} s` : ''}`,
+  async execute(args, rt) {
+    const jobs = jobsOf(rt);
+    const id = String(args.id ?? '').trim().toUpperCase();
+    const chosen = id ? jobs.list.filter((j) => j.id === id) : jobs.list;
+    if (id && !chosen.length) throw new ToolError(`No background command "${args.id}" in this session.`);
+    if (!chosen.length) return { content: 'No background commands in this session.', display: 'background_status · none', ok: true };
+    if (id) await jobs.wait(chosen[0], Math.min(600, Math.max(0, Number(args.wait_seconds) || 0)) * 1000, rt.signal);
+    for (const j of chosen) if (j.ended) j.told = true;
+    return {
+      content: chosen.map((j) => `${jobs.line(j)}\n${jobs.tail(j, id ? 12_000 : 1500) || '(no output yet)'}`).join('\n\n'),
+      display: `background_status · ${chosen.map((j) => `${j.id} ${j.ended || 'running'}`).join(', ')}`,
+      ok: true,
     };
   },
 };

@@ -42,17 +42,17 @@ function renderResult(store: TaskStore, message: string, extra?: string): string
     lines.push('', 'Tasks: (none recorded yet)');
   }
   if (extra) lines.push('', extra);
-  lines.push('', 'Saved to .deepcode/tasks.json; this list is injected into every request automatically.');
+  lines.push('', 'Saved to .deepcode/tasks.json; it is kept across compaction and restarts.');
   return lines.join('\n');
 }
 
 export const taskListTool: ToolDef<TaskArgs> = {
   name: 'task_list',
   description:
-    'Persistent task memory for multi-step work (saved in .deepcode/tasks.json and injected into EVERY model request by deepcode, so the plan survives long tool loops, context compaction and session restarts). Use it for any request that needs more than one step: ' +
+    'Persistent task memory for multi-step work (saved in .deepcode/tasks.json and shown to you by deepcode, so the plan survives long tool loops, context compaction and session restarts). Use it for any request that needs more than one step: ' +
     'action "set_goal" (goal: the user\'s request in their own words) then "add" (titles: 2–8 concrete, verifiable steps) — or call "add" with "goal" in the same call; ' +
     '"update" (id, status: in_progress | done | blocked | pending | cancelled; optional note/title) — mark the task you are about to start as in_progress BEFORE working on it and done immediately when it is finished, keep one task in_progress at a time; mark blocked with a note when you cannot proceed; ' +
-    '"show" to re-read the list; "remove" (id); "clear" to reset everything. The full list comes back in the result and is also shown to you every request under "Task memory". Read-only bookkeeping — no approval needed.',
+    '"show" to re-read the list; "remove" (id); "clear" to reset everything. The full list comes back in the result and stands under "Task memory" at the start of each request of the user. Read-only bookkeeping — no approval needed.',
   parameters: {
     type: 'object',
     properties: {

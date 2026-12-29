@@ -34,11 +34,19 @@ export interface Config {
   /** Small-model mode with DEEPCODE_THINKING=check: think only when checking finished work and after a failed command. */
   thinkOnCheck?: boolean;
   prices: Prices;
+  /** deepcode's own folder, ~/.deepcode. */
+  home: string;
+  /** Keep conversations for --resume. */
+  saveSessions: boolean;
   historyFile: string;
   /** A request that receives no data for this long is treated as lost. */
   idleTimeoutMs?: number;
+  /** The larger model that a local small model can hand over to, always after a question. Unset without a real key. */
+  handover?: Config;
   /** Skip approval prompts for writes and shell commands (for scripts/tests). */
   autoApprove: boolean;
+  /** Ask also for commands that only look. */
+  askAlways: boolean;
 }
 
 function num(value: string | undefined, fallback: number): number {
@@ -75,8 +83,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
   const local = isLocal(apiUrl) && !proxy;
   const small = env.DEEPCODE_SMALL_MODEL?.trim();
   const smallModel = small ? small !== '0' : local;
+  let handover: Config | undefined;
+  if (local && smallModel && env.DEEPCODE_HANDOVER?.trim() !== '0' && env.DEEPSEEK_API_KEY?.trim() && !isPlaceholderKey(env.DEEPSEEK_API_KEY)) {
+    // The settings of this session are for the small model, so the larger one starts from the defaults.
+    const { DEEPCODE_HANDOVER_URL: url, DEEPCODE_HANDOVER_MODEL: model, DEEPSEEK_API_KEY, DEEPCODE_HOME, DEEPCODE_TIMEOUT } = env;
+    handover = loadConfig({ DEEPSEEK_API_KEY, DEEPCODE_HOME, DEEPCODE_TIMEOUT, DEEPCODE_API_URL: url, DEEPCODE_MODEL: model, DEEPCODE_SMALL_MODEL: '0' }, cwd);
+  }
   return {
     cwd,
+    handover,
     // A server on this computer needs no key, and does not get the real one.
     apiKey: local ? 'local' : env.DEEPSEEK_API_KEY?.trim() || undefined,
     apiUrl,
@@ -96,8 +111,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
       cacheInput: num(env.DEEPCODE_PRICE_CACHE_INPUT, local ? 0 : 0.028),
       output: num(env.DEEPCODE_PRICE_OUTPUT, local ? 0 : 0.42),
     },
+    home,
+    saveSessions: env.DEEPCODE_NO_SESSIONS !== '1',
     historyFile: path.join(home, 'history.jsonl'),
     idleTimeoutMs: Math.max(5, num(env.DEEPCODE_TIMEOUT, 120)) * 1000,
+    askAlways: env.DEEPCODE_ASK_ALWAYS === '1',
     autoApprove: env.DEEPCODE_AUTO_APPROVE === '1' || env.DEEPCODE_AUTO_APPROVE === 'true',
   };
+}
+
+/** Example text such as "your-api-key-here", copied from a guide and never replaced. */
+export function isPlaceholderKey(key: string | undefined): boolean {
+  return !!key && /your.*key|key.*here|\bhere$|x{4,}|placeholder|change-?me/i.test(key);
+}
+
+export function keySetupHint(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32'
+    ? 'To save your key for good, run in PowerShell: [Environment]::SetEnvironmentVariable("DEEPSEEK_API_KEY", "<your key>", "User"), then open a new terminal.'
+    : 'Set your key with: export DEEPSEEK_API_KEY="<your key>" (add the line to your shell profile to keep it).';
 }

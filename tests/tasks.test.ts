@@ -164,8 +164,7 @@ test('agent: task memory is injected into every request, goal is auto-captured, 
     assert.match(String(sys1.content), /## Task memory/);
     assert.match(String(sys1.content), /Goal: Please build the widget carefully/);
     // Request 2: after one tool round without task_list, the deterministic nudge is present.
-    const sys2 = (calls[1].messages as ChatMessage[])[0];
-    assert.match(String(sys2.content), /Task memory reminder: no tasks recorded/);
+    assert.match(String((calls[1].messages as ChatMessage[]).at(-1)!.content), /Task memory reminder: no tasks recorded/);
 
     // New turn: messages grow, a second request gets the task list written by the tool.
     const out2 = await agent.runTurn('Now use the task list');
@@ -173,13 +172,13 @@ test('agent: task memory is injected into every request, goal is auto-captured, 
     // Request 3 = first call of turn 2: recorded request visible, tasks not yet added.
     const sys3 = (calls[2].messages as ChatMessage[])[0];
     assert.match(String(sys3.content), /Now use the task list/);
-    // Request 4: task tool ran → nudge gone, tasks + goal present.
-    const sys4 = (calls[3].messages as ChatMessage[])[0];
+    // Request 4: task tool ran → no nudge; its result holds the tasks and the goal.
+    const sys4 = (calls[3].messages as ChatMessage[]).at(-1)!;
     assert.match(String(sys4.content), /Goal: Build the widget/);
     assert.match(String(sys4.content), /\[ \] T1 Write code/);
     assert.match(String(sys4.content), /Next: T1 Write code/);
     assert.ok(!/no tasks recorded/.test(String(sys4.content)));
-    assert.match(String(sys4.content), /Files changed this session|Tasks \(0\/2 done/);
+    assert.match(String(sys4.content), /Tasks \(0\/2 done/);
     // Persisted to disk.
     const onDisk = JSON.parse(fs.readFileSync(path.join(cwd, '.deepcode', 'tasks.json'), 'utf8')) as { goal: string; tasks: unknown[] };
     assert.equal(onDisk.goal, 'Build the widget');

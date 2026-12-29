@@ -147,7 +147,7 @@ interface WalkEntry {
   size: number;
 }
 
-function walkFiles(cwd: string, startAbs: string, onEntry: (e: WalkEntry) => boolean | void, skipped: Set<string> = new Set(), maxEntries = 20000): boolean {
+function walkFiles(cwd: string, startAbs: string, onEntry: (e: WalkEntry) => boolean | void, skipped: Set<string> = new Set(), maxEntries = 20000, sizes = true): boolean {
   let seen = 0;
   const visit = (dirAbs: string): boolean => {
     let entries: fs.Dirent[];
@@ -170,7 +170,7 @@ function walkFiles(cwd: string, startAbs: string, onEntry: (e: WalkEntry) => boo
       } else if (ent.isFile()) {
         let size = 0;
         try {
-          size = fs.statSync(abs).size;
+          if (sizes) size = fs.statSync(abs).size;
         } catch {
           // ignore
         }
@@ -372,17 +372,20 @@ export const listDirTool: ToolDef<ListArgs> = {
 // search_files
 // ---------------------------------------------------------------------------
 
+const MAX_NAMES = 200_000;
+
 interface SearchArgs {
   pattern: string;
   path?: string;
   glob?: string;
   max_results?: number;
+  names?: boolean;
 }
 
 export const searchFilesTool: ToolDef<SearchArgs> = {
   name: 'search_files',
   description:
-    'Search file contents with a regular expression inside the working directory. Optionally restrict to a subdirectory (path) and a filename glob such as "*.ts" or "src/**/*.tsx". Returns "path:line: text" matches.',
+    'Search file contents with a regular expression inside the working directory. Optionally restrict to a subdirectory (path) and a filename glob such as "*.ts" or "src/**/*.tsx". Returns "path:line: text" matches. With "names": true it finds files and folders by their name instead; use that, not dir or find, to locate a file.',
   parameters: {
     type: 'object',
     properties: {
@@ -390,17 +393,18 @@ export const searchFilesTool: ToolDef<SearchArgs> = {
       path: { type: 'string', description: 'Directory or single file to search in (default: the working directory).' },
       glob: { type: 'string', description: 'Optional filename glob filter, e.g. "*.ts" or "src/**/*.ts".' },
       max_results: { type: 'integer', description: 'Maximum matches to return (default 60, max 200).' },
+      names: { type: 'boolean', description: 'Match the names of files and folders, ignoring case, instead of file contents.' },
     },
     required: ['pattern'],
   },
   kind: 'read',
   confirm: false,
-  summarize: (a) => `/${a.pattern}/${a.glob ? ` in ${a.glob}` : ''}${a.path ? ` under ${a.path}` : ''}`,
+  summarize: (a) => `${a.names ? 'names ' : ''}/${a.pattern}/${a.glob ? ` in ${a.glob}` : ''}${a.path ? ` under ${a.path}` : ''}`,
   async execute(args, rt) {
     if (typeof args.pattern !== 'string' || args.pattern === '') throw new ToolError('pattern must be a non-empty regular expression.');
     let re: RegExp;
     try {
-      re = new RegExp(args.pattern);
+      re = new RegExp(args.pattern, args.names ? 'i' : '');
     } catch (e) {
       throw new ToolError(`Invalid regular expression: ${(e as Error).message}`);
     }
@@ -475,6 +479,26 @@ export const searchFilesTool: ToolDef<SearchArgs> = {
     };
     const skipped = new Set<string>();
     let complete = true;
+    if (args.names) {
+      const found: string[] = [];
+      const collect = (e: WalkEntry): void => {
+        if (!args.glob || matchGlob(args.glob, e.rel)) found.push(e.isDir ? `${e.rel}/` : e.rel);
+      };
+      if (single) collect({ abs: startAbs, rel: relPath(rt.cwd, startAbs), isDir: false, size: 0 });
+      else complete = walkFiles(rt.cwd, startAbs, collect, skipped, MAX_NAMES, false);
+      box.lines = found.map((f) => path.posix.basename(f));
+      try {
+        matcher.runInContext(box, { timeout: budget });
+      } catch {
+        throw new ToolError(`The expression /${args.pattern}/ took more than 10 seconds. Use a simpler one.`);
+      }
+      const names = box.hits.map((i) => found[i]);
+      const notes = [skipped.size ? `folders ${[...skipped].sort().join(', ')}` : '', complete ? '' : `everything after the first ${MAX_NAMES} entries; search a subfolder`].filter(Boolean);
+      return {
+        content: (names.length ? names.slice(0, maxResults).join('\n') : `No file or folder name matches /${args.pattern}/.`) + (names.length > maxResults ? `\n… [${names.length - maxResults} more]` : '') + (notes.length ? `\n[Not searched: ${notes.join('; ')}]` : ''),
+        display: `search_files names /${args.pattern}/ · ${names.length} found`,
+      };
+    }
     if (single) visitFile({ abs: startAbs, rel: relPath(rt.cwd, startAbs), isDir: false, size: stat.size });
     else complete = walkFiles(rt.cwd, startAbs, visitFile, skipped);
     if (slow) throw new ToolError(`The expression /${args.pattern}/ took more than 10 seconds (stopped in ${slow}). Use a simpler one, without nested repeats such as (a+)+.`);

@@ -4,15 +4,17 @@
  * banner, status line, streaming thinking box, live Markdown, tool cards,
  * single-key approval prompts, slash commands and Ctrl+C turn cancellation.
  */
-import { plainOutput, stripAnsi, stringWidth, truncateAnsi, visibleText } from './ansi.ts';
-import { Agent, type ApprovalDecision, type ApprovalRequest, type AssistantInfo, type TurnHooks } from './agent.ts';
-import type { Config } from './config.ts';
+import { plainOutput, stripAnsi, stringWidth, truncateAnsi, visibleText, wrapAnsi } from './ansi.ts';
+import { Agent, type ApprovalDecision, type ApprovalRequest, type AssistantInfo, type HandoverRequest, type TurnHooks } from './agent.ts';
+import { isPlaceholderKey, keySetupHint, type Config } from './config.ts';
 import { summarizeDiff } from './diff.ts';
 import { Editor } from './editor.ts';
 import { InputHistory } from './history.ts';
+import { stopCommand } from './jobs.ts';
 import { LiveRegion } from './live.ts';
+import { ago, Sessions, type SessionInfo } from './sessions.ts';
 import { renderMarkdown } from './markdown.ts';
-import { SPINNER_FRAMES, THINK_TAIL_LINES, approvalLine, bannerLines, diffCardLines, errorLines, helpLines, previewToDiffCard, spinnerLine, statsLine, statusLine, thoughtSummary, thinkingFullBox, thinkingTailBox, toolEndLine, userLines } from './ui.ts';
+import { OutputPreview, SPINNER_FRAMES, THINK_TAIL_LINES, approvalLine, bannerLines, diffCardLines, errorLines, helpLines, previewToDiffCard, spinnerLine, statsLine, statusLine, thoughtSummary, thinkingFullBox, thinkingTailBox, toolEndLine, userLines } from './ui.ts';
 import { palette, t } from './theme.ts';
 import { Terminal, type Key } from './term.ts';
 import { addUsage, costOf, emptyUsage, fmtCost, fmtTokens, totalTokens } from './usage.ts';
@@ -30,6 +32,9 @@ export interface AppOptions {
   /** Plugins discovered at startup (already registered in the tool registry). */
   plugins?: LoadedPlugin[];
   pluginErrors?: Array<{ file: string; message: string }>;
+  /** Go on with the last conversation of this folder, or with the one that an id or words of its title name ("": choose). */
+  continueLast?: boolean;
+  resume?: string;
   /** Things a script should know about, for example plugins that were not loaded. */
   warnings?: string[];
 }
@@ -37,12 +42,15 @@ export interface AppOptions {
 type ApproveKey = 'y' | 'n' | 'a' | 'e' | 'cancel';
 type ThinkingMode = 'collapse' | 'keep' | 'quiet';
 
-const SLASH_COMMANDS = ['/help', '/clear', '/diff', '/thinking', '/task', '/cost', '/plugins', '/exit'];
+const SLASH_COMMANDS = ['/help', '/init', '/clear', '/resume', '/diff', '/thinking', '/task', '/jobs', '/cost', '/plugins', '/exit'];
 const SLASH_USAGE: Record<string, string> = {
+  resume: '[id or words of the title]',
   thinking: '[collapse | keep | quiet]',
   task: '[add <title> | start|done|block|pending|cancel <id> | goal <text> | clear]',
   plugins: '[list | enable <name> | disable <name> | trust | reload]',
 };
+const INIT_PROMPT = `Look at this project and write DEEPCODE.md in its main folder: the guide that coding agents read before they work here. Read the README, the package or build files and a few central source files first. Include how to build, run and test it (also one single test), how the main parts fit together, and conventions or pitfalls that are not obvious. Leave out what anyone sees at a glance and general advice, and never write a password or key into it. If DEEPCODE.md exists, improve it with small edits. If only CLAUDE.md, AGENTS.md or GEMINI.md exists, take over what is still true.`;
+
 const THINKING_MODES: ThinkingMode[] = ['collapse', 'keep', 'quiet'];
 
 const THINKING_HELP: Record<ThinkingMode, string> = {
@@ -73,6 +81,9 @@ export class App {
   private thinkingMode: ThinkingMode = 'collapse';
   private exiting = false;
   private shownWarning = '';
+  private readonly sessions: Sessions;
+  private readonly continueLast: boolean;
+  private readonly resume?: string;
 
   constructor(opts: AppOptions) {
     this.config = opts.config;
@@ -83,9 +94,16 @@ export class App {
     this.plugins = opts.plugins ?? [];
     this.pluginErrors = opts.pluginErrors ?? [];
     this.warnings = opts.warnings ?? [];
+    this.continueLast = !!opts.continueLast;
+    this.resume = opts.resume;
+    this.sessions = new Sessions(opts.config.home, opts.cwd);
     this.term = new Terminal();
     this.live = new LiveRegion({ write: (s) => this.term.write(s), rows: () => this.term.rows() });
     this.agent = new Agent({ config: opts.config, cwd: opts.cwd });
+    // One-shot runs are saved only when they go on with a saved conversation.
+    this.agent.onProgress = () => {
+      if (this.config.saveSessions && (!this.headless || this.sessions.current)) this.sessions.save(this.agent.conversation(), this.config.model);
+    };
     this.history = new InputHistory(opts.config.historyFile);
     this.history.load();
     this.editor = new Editor(this.term, { completer: (text) => this.completeSlash(text), hint: (text) => this.slashHint(text) });
@@ -93,7 +111,7 @@ export class App {
   }
 
   private get width(): number {
-    return Math.max(40, Math.min(this.term.columns() - 2, 118));
+    return Math.max(40, Math.min(this.term.columns() - 4, 96));
   }
 
   private completeSlash(text: string): string[] {
@@ -140,7 +158,7 @@ export class App {
       cwd: this.cwd,
       thinking: this.config.thinking === 'enabled' ? 'on' : 'off',
       approveMode: this.config.autoApprove ? 'auto' : 'ask',
-      width: this.term.columns() - 4,
+      width: this.width,
       plugins: this.plugins
         .filter((p) => p.enabled)
         .map((p) => ({ name: p.name, tools: p.tools.map((t) => t.name), skills: p.skills.map((sk) => sk.name) })),
@@ -157,15 +175,24 @@ export class App {
     ]);
   }
 
+  private printKeyNotice(): void {
+    if (this.config.local || !isPlaceholderKey(this.config.apiKey)) return;
+    this.term.lines([
+      '  ' + t.yellow('⚠ DEEPSEEK_API_KEY is still the example text, not a real key, so requests will fail.'),
+      '  ' + t.dim(keySetupHint()),
+    ]);
+  }
+
   private printStatusLine(): void {
     this.term.lines([
       statusLine({
         model: this.config.model,
         thinking: this.thinkingLabel(),
-        tokens: totalTokens(this.agent.usage),
-        costUsd: costOf(this.agent.usage, this.config.prices),
+        tokens: totalTokens(this.agent.totalUsage),
+        costUsd: this.agent.costUsd,
         edits: this.agent.edits.size,
         tasks: { done: this.agent.tasks.counts().done, total: this.agent.tasks.counts().total },
+        jobs: { running: this.agent.jobs.running.length, total: this.agent.jobs.list.length },
       }),
     ]);
   }
@@ -183,6 +210,12 @@ export class App {
     this.term.start();
     this.printBanner();
     this.printPluginNotice();
+    this.printKeyNotice();
+    if (this.continueLast) {
+      const last = this.sessions.list()[0];
+      if (last) this.reopen(last.id);
+      else this.term.lines(['  ' + t.yellow('No saved conversation in this folder yet, so this is a new one.')]);
+    } else if (this.resume !== undefined) await this.resumeFrom(this.resume);
     if (this.initialPrompt && this.initialPrompt.trim()) {
       this.editor.setHistory(this.history.items);
       await this.handleInput(this.initialPrompt.trim());
@@ -191,6 +224,10 @@ export class App {
       this.printStatusLine();
       if (this.agent.tasks.warning && this.agent.tasks.warning !== this.shownWarning) {
         this.shownWarning = this.agent.tasks.warning;
+        this.term.lines(['  ' + t.yellow('⚠ ' + visibleText(this.shownWarning))]);
+      }
+      if (this.sessions.warning && this.sessions.warning !== this.shownWarning) {
+        this.shownWarning = this.sessions.warning;
         this.term.lines(['  ' + t.yellow('⚠ ' + visibleText(this.shownWarning))]);
       }
       const input = await this.editor.ask(this.promptInfo());
@@ -202,11 +239,117 @@ export class App {
     this.printExitSummary();
   }
 
+  /** The one conversation that --continue or --resume names, for runs without a screen to choose on. */
+  private wanted(): string {
+    if (this.continueLast) {
+      const last = this.sessions.list()[0];
+      if (!last) throw new Error('there is no saved conversation in this folder');
+      return last.id;
+    }
+    const found = this.resume ? this.sessions.find(this.resume) : [];
+    if (found.length === 1) return found[0].id;
+    if (!this.resume) throw new Error('--resume needs the id of a conversation here');
+    throw new Error(found.length ? `"${visibleText(this.resume)}" fits ${found.length} conversations: ${found.slice(0, 5).map((s) => s.id).join(', ')}` : this.notFound(this.resume));
+  }
+
+  /** For runs without a screen: reopen the conversation, or throw with the reason. */
+  checkResume(): void {
+    if (this.continueLast || this.resume !== undefined) this.reopen(this.wanted());
+  }
+
+  private notFound(query: string): string {
+    const other = this.sessions.elsewhere(query.trim());
+    return other ? `that conversation belongs to another folder: ${visibleText(other)}` : `no conversation of this folder fits "${visibleText(query)}"`;
+  }
+
+  private reopen(id: string): void {
+    this.agent.restore(this.sessions.open(id));
+    if (this.headless) return;
+    const s = this.sessions.current!;
+    const width = this.width;
+    const messages = this.agent.messages;
+    const asked = messages.findLastIndex((m) => m.role === 'user');
+    const answer = messages.slice(asked + 1).findLast((m) => m.role === 'assistant' && m.content?.trim())?.content ?? '';
+    this.term.lines(['', '  ' + t.accentBold('Resumed ') + t.bright(truncateAnsi(visibleText(s.title), width - 10)), '  ' + t.dim(`${s.turns} request${s.turns === 1 ? '' : 's'} · ${ago(s.updatedAt)} · ${s.id}`)]);
+    if (asked >= 0) this.term.lines(userLines(visibleText(messages[asked].content ?? '').slice(0, 1500), this.term.columns() - 2));
+    if (answer) {
+      const rows = renderMarkdown(answer, width);
+      this.term.lines([...(rows.length > 20 ? ['  ' + t.dim(`… ${rows.length - 20} lines above`)] : []), ...rows.slice(-20)]);
+    }
+    if (messages.at(-1)?.role !== 'assistant' || messages.at(-1)?.tool_calls) this.term.lines(['  ' + t.yellow('This request was not finished. Type "continue" to go on with it.')]);
+    this.term.lines(['']);
+  }
+
+  /** Reopen what `query` names; with several or none named, let the user choose. */
+  private async resumeFrom(query: string): Promise<void> {
+    const found = this.sessions.find(query).filter((s) => s.id !== this.sessions.current?.id);
+    if (!found.length) {
+      this.term.lines(['  ' + t.yellow(query ? `${this.notFound(query)}.`.replace(/^./, (c) => c.toUpperCase()) : 'No other saved conversation in this folder.')]);
+      return;
+    }
+    const chosen = query && found.length === 1 ? found[0] : await this.choose(found);
+    if (!chosen) return;
+    try {
+      this.reopen(chosen.id);
+    } catch (e) {
+      this.term.lines(['  ' + t.yellow(visibleText(`${(e as Error).message}`))]);
+    }
+  }
+
+  private async choose(all: SessionInfo[]): Promise<SessionInfo | null> {
+    const { term, live } = this;
+    let at = 0;
+    let filter = '';
+    const fitting = (): SessionInfo[] => all.filter((s) => `${s.title} ${s.id}`.toLowerCase().includes(filter.toLowerCase()));
+    const draw = (): void => {
+      const list = fitting();
+      at = Math.max(0, Math.min(at, list.length - 1));
+      const room = Math.max(3, Math.min(10, term.rows() - 6));
+      const from = Math.max(0, Math.min(at - Math.floor(room / 2), list.length - room));
+      const width = this.width;
+      live.update([
+        '  ' + t.accentBold('Resume a conversation') + (filter ? t.dim('  search: ') + t.bright(visibleText(filter)) : ''),
+        ...list.slice(from, from + room).map((s, i) => {
+          const right = `${ago(s.updatedAt)} · ${s.turns} request${s.turns === 1 ? '' : 's'}`;
+          const title = truncateAnsi(visibleText(s.title), Math.max(10, width - right.length - 6));
+          return `  ${from + i === at ? t.accentBold('❯ ') + t.bright(title) : '  ' + title}  ${t.dim(right)}`;
+        }),
+        ...(list.length ? [] : ['    ' + t.dim('nothing fits')]),
+        '  ' + t.dim('↑ ↓ choose · Enter opens · type to search · Esc closes the list'),
+      ]);
+    };
+    draw();
+    const chosen = await new Promise<SessionInfo | null>((resolve) => {
+      term.setHandler((key: Key) => {
+        if (key.type === 'enter') {
+          const s = fitting()[at];
+          if (s) resolve(s);
+          return;
+        }
+        if (key.type === 'escape' || key.type === 'ctrl-c' || key.type === 'ctrl-d') return resolve(null);
+        if (key.type === 'up') at--;
+        else if (key.type === 'down') at++;
+        else if (key.type === 'backspace') filter = filter.slice(0, -1);
+        else if (key.type === 'text' || key.type === 'paste') {
+          filter += key.text.replace(/\s+/g, ' ');
+          at = 0;
+        } else return;
+        draw();
+      });
+    });
+    term.setHandler(null);
+    live.clear();
+    live.reset();
+    return chosen;
+  }
+
   private printExitSummary(): void {
-    const u = this.agent.usage;
+    const u = this.agent.totalUsage;
     const parts = [`${this.agent.turns} turn${this.agent.turns === 1 ? '' : 's'}`, `${fmtTokens(totalTokens(u))} tokens`];
-    if (totalTokens(u) > 0) parts.push(`≈${fmtCost(costOf(u, this.config.prices))}`);
+    if (totalTokens(u) > 0) parts.push(`≈${fmtCost(this.agent.costUsd)}`);
     this.term.lines(['', '  ' + t.dim(`Session ended · ${parts.join(' · ')}`)]);
+    if (this.sessions.current) this.term.lines(['  ' + t.dim('To go on with it: ') + t.accent(`deepcode --resume ${this.sessions.current.id}`)]);
+    for (const j of this.agent.jobs.running) this.term.lines(['  ' + t.yellow(`Still running: ${visibleText(j.command)}`), t.dim(`    to stop it: ${stopCommand(j)} · log ${j.log}`)]);
   }
 
   // -------------------------------------------------------------------------
@@ -234,9 +377,9 @@ export class App {
     const live = this.live;
     const width = this.width;
     const rowsLimit = Math.max(4, term.rows() - 1);
-    const prices = this.config.prices;
+    const costBefore = this.agent.costUsd;
 
-    type Phase = 'waiting' | 'thinking' | 'content' | 'tool' | 'idle';
+    type Phase = 'waiting' | 'running' | 'thinking' | 'content' | 'tool' | 'idle';
     let phase: Phase = 'waiting';
     let spinnerTimer: NodeJS.Timeout | null = null;
     let spinnerFrame = 0;
@@ -249,8 +392,8 @@ export class App {
     let contentPending = false;
     let contentTimer: NodeJS.Timeout | null = null;
     let cmdBuf = '';
-    let cmdLinesShown = 0;
-    let cmdHidden = false;
+    let preview = new OutputPreview();
+    let running = '';
     let turnAbortedByUser = false;
     let turnUsage = emptyUsage();
     const turnStart = Date.now();
@@ -271,8 +414,10 @@ export class App {
       stopSpinner();
       requestStart = Date.now();
       const tick = (): void => {
-        if (phase !== 'waiting') return;
-        live.update([spinnerLine(SPINNER_FRAMES[spinnerFrame++ % SPINNER_FRAMES.length], 'Thinking', Date.now() - requestStart)], 1);
+        if (phase !== 'waiting' && phase !== 'running') return;
+        const hidden = preview.hidden ? ` · ${preview.hidden} more line${preview.hidden === 1 ? '' : 's'}` : '';
+        const [label, extra] = phase === 'running' ? [running, `Ctrl+C stops it${hidden}`] : ['Thinking', undefined];
+        live.update([spinnerLine(SPINNER_FRAMES[spinnerFrame++ % SPINNER_FRAMES.length], label, Date.now() - requestStart, extra)], 1);
       };
       tick();
       spinnerTimer = setInterval(tick, 90);
@@ -342,20 +487,19 @@ export class App {
 
 
     const emitCommandLine = (line: string): void => {
-      if (cmdLinesShown >= 40) {
-        if (!cmdHidden) {
-          term.lines(['  ' + t.faint('│ ') + t.faint('… more output (not shown here; the model still receives it)')]);
-          cmdHidden = true;
-        }
-        return;
-      }
-      cmdLinesShown++;
-      const shown = truncateAnsi(t.dim(plainOutput(line).replace(/\t/g, '  ')), Math.max(10, term.columns() - 6));
-      term.lines(['  ' + t.faint('│ ') + shown]);
+      if (preview.add(line)) printCommandLines([line]);
+    };
+    const printCommandLines = (lines: string[]): void => {
+      if (!lines.length) return;
+      live.clear();
+      live.reset();
+      term.lines(lines.map((l) => '  ' + t.faint('│ ') + truncateAnsi(t.dim(plainOutput(l).replace(/\t/g, '  ')), Math.max(10, term.columns() - 6))));
     };
     const flushCommandRest = (): void => {
-      if (cmdBuf.trim() && !cmdHidden) emitCommandLine(cmdBuf);
+      if (cmdBuf.trim()) emitCommandLine(cmdBuf);
       cmdBuf = '';
+      printCommandLines(preview.rest());
+      preview = new OutputPreview();
     };
 
     // --- turn key handler (Ctrl+C cancels; "t" keeps the thinking trace) ---
@@ -375,7 +519,7 @@ export class App {
     };
     term.setHandler(onTurnKey);
 
-    const askApprovalKey = (): Promise<ApproveKey> =>
+    const askApprovalKey = (onOther: () => void): Promise<ApproveKey> =>
       new Promise((resolve) => {
         let done = false;
         term.setHandler((key: Key) => {
@@ -391,27 +535,89 @@ export class App {
             const ch = key.text[0].toLowerCase();
             if (ch === 'y' || ch === 'n' || ch === 'a' || key.text[0].toLowerCase() === 'e') {
               // consume the rest of a pasted burst normally
-              finish(ch as ApproveKey);
+              return finish(ch as ApproveKey);
             }
           }
+          onOther();
         });
       });
 
-    const approve = async (req: ApprovalRequest): Promise<ApprovalDecision> => {
+    /** Clears the running line, so that a question stands still. */
+    const settle = (): void => {
       if (phase === 'thinking') endThinking();
       else if (phase === 'waiting') {
         stopSpinner();
         live.clear();
         live.reset();
       }
+      stopSpinner();
       phase = 'tool';
+    };
+
+    const askYesNo = async (question: string): Promise<'yes' | 'no' | 'cancel'> => {
+      term.write('  ' + t.bright(question) + '  ' + t.brand('[y]') + ' yes  ' + t.brand('[n]') + ' no  ' + t.accentBold('❯ '));
+      const answer = await new Promise<'yes' | 'no' | 'cancel'>((resolve) => {
+        term.setHandler((key: Key) => {
+          const ch = key.type === 'text' ? key.text[0]?.toLowerCase() : '';
+          if (ch === 'y') resolve('yes');
+          else if (ch === 'n' || key.type === 'escape') resolve('no');
+          else if (key.type === 'ctrl-c' || key.type === 'ctrl-d') resolve('cancel');
+        });
+      });
+      term.setHandler(onTurnKey);
+      term.lines([answer === 'yes' ? t.green('yes') : 'no']);
+      return answer;
+    };
+
+    const waitForModel = (): void => {
+      contentText = '';
+      phase = 'waiting';
+      showSpinner();
+    };
+
+    /** Asks each time: this sends code to a service on the internet and costs money. */
+    let declined = false;
+    const handover = async (req: HandoverRequest): Promise<boolean> => {
+      settle();
+      term.lines([
+        '  ' + t.yellow(`⚠ ${visibleText(req.reason)}`),
+        ...wrapAnsi(t.dim(`${visibleText(req.model)} can take over. It gets your request, the project instructions and the files it reads, sent to ${visibleText(req.host)}, ${req.host === 'api.deepseek.com' ? 'and uses your DeepSeek balance' : 'which may cost money'}.`), width - 2).map((l) => '  ' + l),
+      ]);
+      const yes = (await askYesNo(`Hand over to ${visibleText(req.model)}?`)) === 'yes';
+      declined = !yes;
+      if (yes) waitForModel();
+      return yes;
+    };
+
+    const moreSteps = async (used: number): Promise<boolean> => {
+      settle();
+      const tasks = this.agent.tasks.getState().tasks;
+      const done = tasks.length ? ` · ${tasks.filter((x) => x.status === 'done').length} of ${tasks.length} tasks done` : '';
+      const cost = this.agent.costUsd - costBefore;
+      term.lines(['  ' + t.yellow(`⚠ ${used} model steps used`) + t.dim(`${done}${cost > 0 ? ` · ≈$${cost.toFixed(3)} for this request` : ''}`)]);
+      const answer = await askYesNo(`Go on for up to ${this.config.maxIterations} more?`);
+      if (answer === 'cancel') this.agent.cancel();
+      else waitForModel();
+      return answer === 'yes';
+    };
+
+    const approve = async (req: ApprovalRequest): Promise<ApprovalDecision> => {
+      settle();
       // Without a preview, show the exact arguments: nothing is approved unseen.
       const shown = req.preview && (req.preview.kind !== 'note' || req.preview.body) ? req.preview : { kind: 'note' as const, title: req.preview?.title ?? req.def.name, body: `Arguments:\n${JSON.stringify(req.args, null, 2)}` };
       term.lines(previewToDiffCard(shown, width).map((l) => '  ' + l));
       const kind = req.preview?.kind ?? 'note';
-      term.write(approvalLine(req.def.name, kind === 'diff' ? 'diff' : kind === 'command' ? 'command' : 'note'));
-      const key = await askApprovalKey();
-      term.write('\r\n');
+      const question = approvalLine(req.def.name, kind === 'diff' ? 'diff' : kind === 'command' ? 'command' : 'note');
+      let drawn = '';
+      const draw = (text: string): void => {
+        // The question goes once it is answered, also when a narrow window wrapped it.
+        const up = drawn ? Math.floor(Math.max(0, stringWidth(drawn) - 1) / Math.max(1, term.columns())) : 0;
+        term.write(`${up ? `\x1b[${up}A` : ''}\r\x1b[J${text}`);
+        drawn = text;
+      };
+      draw(question);
+      const key = await askApprovalKey(() => draw(question + t.yellow('press y, n, a or e ')));
+      draw('');
       if (key === 'cancel') {
         turnAbortedByUser = true;
         this.agent.cancel();
@@ -488,11 +694,15 @@ export class App {
       },
       onToolStart: (_call, def) => {
         cmdBuf = '';
-        cmdLinesShown = 0;
-        cmdHidden = false;
-        void def;
+        preview = new OutputPreview();
+        // Without this the screen stands still while a command runs, as if deepcode had stopped.
+        running = def.name === 'run_command' ? 'Running' : `Running ${def.name}`;
+        phase = 'running';
+        showSpinner();
       },
       approve,
+      handover,
+      moreSteps,
       onOutput: (chunk: string) => {
         cmdBuf += chunk.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
         let idx: number;
@@ -503,15 +713,23 @@ export class App {
         }
       },
       onToolEnd: (call, def, result: ToolResult) => {
+        stopSpinner();
+        live.clear();
+        live.reset();
         flushCommandRest();
         const name = def?.name ?? call.function.name;
         // task_list is bookkeeping the model does between every step; its state is
         // already visible in the status line and /task, so keep the scroll quiet.
         if (name !== 'task_list') term.lines([toolEndLine(name, result)]);
-        phase = 'idle';
+        // The model gets the result now, so the wait for its next step begins.
+        phase = 'waiting';
+        contentText = '';
+        showSpinner();
       },
       onIterationLimit: (limit: number) => {
+        settle();
         term.lines(['  ' + t.yellow(`⚠ stopped after ${limit} model steps without a final answer`)]);
+        waitForModel();
       },
       onCompacted: (dropped: number, tokens: number, trimmedTools: number) => {
         if (phase === 'waiting') {
@@ -554,12 +772,14 @@ export class App {
     term.setHandler(null);
     if (outcome.status === 'cancelled') {
       term.lines(['  ' + t.yellow(turnAbortedByUser ? '⚠ Turn cancelled — back at the prompt.' : '⚠ Turn cancelled.')]);
+    } else if (declined) {
+      // The question has already said why it stopped.
     } else if (outcome.status === 'incomplete') {
       term.lines(['  ' + t.yellow(`⚠ ${outcome.error} The answer above is not complete.`)]);
     } else if (outcome.status === 'error') {
       const msg = outcome.error ?? 'Unknown error';
       const hint = /401|authentication|invalid.*key|unauthori[sz]ed/i.test(msg)
-        ? '\nCheck that DEEPSEEK_API_KEY is set correctly in your environment.'
+        ? `\n${keySetupHint()}`
         : /402|insufficient|balance|quota/i.test(msg)
           ? '\nThe DeepSeek account may be out of balance.'
           : /429|rate.?limit/i.test(msg)
@@ -574,7 +794,7 @@ export class App {
           prompt: turnUsage.prompt,
           completion: turnUsage.completion,
           reasoning: turnUsage.reasoning || undefined,
-          costUsd: costOf(turnUsage, prices),
+          costUsd: this.agent.costUsd - costBefore,
           durationMs: Date.now() - turnStart,
         }),
       ]);
@@ -622,13 +842,13 @@ export class App {
     };
     process.on('SIGINT', onInterrupt);
     process.on('SIGTERM', onInterrupt);
-    const outcome = await this.agent.runTurn(prompt, hooks, { newGoal: true });
+    const outcome = await this.agent.runTurn(prompt, hooks, { newGoal: !this.sessions.current });
     process.off('SIGINT', onInterrupt);
     process.off('SIGTERM', onInterrupt);
-    const warnings = [...this.warnings, ...(this.agent.tasks.warning ? [this.agent.tasks.warning] : [])];
+    const warnings = [...this.agent.jobs.running.map((j) => `still running in the background: ${j.command} (stop it with ${stopCommand(j)}; log ${j.log})`), ...this.warnings, ...(this.agent.tasks.warning ? [this.agent.tasks.warning] : []), ...(this.sessions.warning ? [this.sessions.warning] : [])];
     process.exitCode = outcome.status === 'done' ? 0 : outcome.status === 'cancelled' ? 130 : 1;
-    const usage = this.agent.usage;
-    const costUsd = Number(costOf(usage, this.config.prices).toFixed(6));
+    const usage = this.agent.totalUsage;
+    const costUsd = Number(this.agent.costUsd.toFixed(6));
     if (jsonMode) {
       const payload = {
         status: outcome.status,
@@ -639,6 +859,7 @@ export class App {
         tools: toolCalls,
         edits: [...this.agent.edits.keys()].map((abs) => shortPath(abs, this.cwd)),
         turns: this.agent.turns,
+        session_id: this.sessions.current?.id,
         usage: {
           prompt_tokens: usage.prompt,
           completion_tokens: usage.completion,
@@ -675,11 +896,15 @@ export class App {
       case 'help':
         this.term.lines(helpLines(this.term.columns() - 4).map((l) => '  ' + l));
         return;
+      case 'init':
+        await this.runTurn(INIT_PROMPT);
+        return;
       case 'clear':
         this.agent.clear();
+        this.sessions.startNew();
         if (this.term.isTTY) this.term.write('\x1b[2J\x1b[3J\x1b[H');
         this.printBanner();
-        this.term.lines(['  ' + t.dim('Conversation cleared (task memory was reset too; use /task to see it).')]);
+        this.term.lines(['  ' + t.dim('Conversation cleared (task memory was reset too; use /task to see it). /resume brings the conversation back.')]);
         return;
       case 'diff':
         this.showDiff();
@@ -700,6 +925,13 @@ export class App {
       case 'task':
         this.handleTask(rest);
         return;
+      case 'resume':
+        if (!this.config.saveSessions) this.term.lines(['  ' + t.dim('Conversations are not saved (DEEPCODE_NO_SESSIONS=1); older ones can still be opened.')]);
+        await this.resumeFrom(rest);
+        return;
+      case 'jobs':
+        this.showJobs(rest);
+        return;
       case 'cost':
         this.showCost();
         return;
@@ -713,6 +945,16 @@ export class App {
       default:
         this.term.lines(['  ' + t.yellow(`Unknown command "/${cmd}". `) + t.dim('Commands: ' + SLASH_COMMANDS.join('  '))]);
         return;
+    }
+  }
+
+  private showJobs(id: string): void {
+    const { jobs } = this.agent;
+    const chosen = id ? jobs.list.filter((j) => j.id === id.toUpperCase()) : jobs.list;
+    if (!chosen.length) this.term.lines(['  ' + t.dim(id ? `No background command ${visibleText(id)}.` : 'No background commands in this session.')]);
+    for (const j of chosen) {
+      const rows = visibleText(jobs.tail(j, 6000)).split('\n').slice(id ? -30 : -3);
+      this.term.lines(['  ' + (j.ended ? t.dim('■ ') : t.accent('▶ ')) + visibleText(jobs.line(j)), ...rows.map((r) => t.dim(`    ${r}`)), t.dim(`    log ${j.log}`)]);
     }
   }
 
@@ -858,8 +1100,8 @@ export class App {
   }
 
   private showCost(): void {
-    const u = this.agent.usage;
-    const cost = costOf(u, this.config.prices);
+    const u = this.agent.totalUsage;
+    const cost = this.agent.costUsd;
     const p = this.config.prices;
     const lines = [
       '  ' + t.accentBold('Session usage') + t.dim(` · ${this.agent.turns} turn${this.agent.turns === 1 ? '' : 's'}`),
