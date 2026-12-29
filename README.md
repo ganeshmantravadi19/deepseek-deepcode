@@ -73,7 +73,20 @@ From a checkout without installing: `node src/cli.ts …` works identically. Rel
 
 Flags: `-p/--print`, `--json`, `-y/--auto-approve`, `-C/--cwd <dir>`, `-m/--model <id>`, `--no-plugins`, `--no-color`, `-h/--help`, `-v/--version`. Exit codes of one-shot runs: 0 finished, 1 error or unfinished (cut off, step limit), 2 wrong usage, 130 cancelled. The JSON `status` is `done`, `incomplete`, `limit`, `cancelled` or `error`.
 
-Environment: `DEEPSEEK_API_KEY` (required), `DEEPCODE_MODEL` (default `deepseek-flash`), `DEEPCODE_THINKING` (`enabled` default | `disabled`), `DEEPCODE_REASONING_EFFORT` (`low` default | `medium` | `high` | `max`), `DEEPCODE_MAX_TOKENS` (16000), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000 — prompt-token budget before context compaction), `DEEPCODE_TOOLSETS` (comma-separated tool groups to preload; default `core,plugins`, `all` for everything — other groups load on demand via the `load_tools` tool), `DEEPCODE_TIMEOUT` (120 — seconds without any data before a request counts as lost), `DEEPCODE_API_URL`, `DEEPCODE_SHELL`, `DEEPCODE_BROWSER` (prints PDFs in non-Western scripts), `DEEPCODE_PASS_KEYS` (`1` lets commands and plugins see deepcode's own API keys), `DEEPCODE_ALLOW_PRIVATE_URLS` (`1` lets web tools open local addresses), `DEEPCODE_NO_PLUGINS`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_PRICE_INPUT` / `DEEPCODE_PRICE_CACHE_INPUT` / `DEEPCODE_PRICE_OUTPUT` (USD per 1M tokens for the cost estimate; defaults 0.28 / 0.028 / 0.42), `A2A_API_KEY`. Project instructions come from `DEEPCODE.md` in the working directory (and `~/.deepcode/DEEPCODE.md`) — see "Memory & DEEPCODE.md" below.
+Environment: `DEEPSEEK_API_KEY` (required, except for a model on this computer), `DEEPCODE_MODEL` (default `deepseek-flash`), `DEEPCODE_THINKING` (`enabled` default | `disabled`), `DEEPCODE_REASONING_EFFORT` (`low` default | `medium` | `high` | `max`), `DEEPCODE_MAX_TOKENS` (16000), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000 — prompt-token budget before context compaction), `DEEPCODE_TOOLSETS` (comma-separated tool groups to preload; default `core,plugins`, `all` for everything — other groups load on demand via the `load_tools` tool), `DEEPCODE_TIMEOUT` (120 — seconds without any data before a request counts as lost), `DEEPCODE_API_URL`, `DEEPCODE_SMALL_MODEL` (`1` or `0` turns small-model mode on or off; on by default for a model on this computer), `DEEPCODE_SHELL`, `DEEPCODE_BROWSER` (prints PDFs in non-Western scripts), `DEEPCODE_PASS_KEYS` (`1` lets commands and plugins see deepcode's own API keys), `DEEPCODE_ALLOW_PRIVATE_URLS` (`1` lets web tools open local addresses), `DEEPCODE_NO_PLUGINS`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_PRICE_INPUT` / `DEEPCODE_PRICE_CACHE_INPUT` / `DEEPCODE_PRICE_OUTPUT` (USD per 1M tokens for the cost estimate; defaults 0.28 / 0.028 / 0.42), `A2A_API_KEY`. Project instructions come from `DEEPCODE.md` in the working directory (and `~/.deepcode/DEEPCODE.md`) — see "Memory & DEEPCODE.md" below.
+
+### Models on your computer (Ollama)
+
+```bash
+export DEEPCODE_API_URL=http://localhost:11434/v1/chat/completions
+export DEEPCODE_MODEL=qwen2.5:3b      # a model with tool support that you have pulled
+export DEEPCODE_CONTEXT_TOKENS=12000  # keep this below Ollama's context length
+deepcode
+```
+
+In PowerShell, write `$env:DEEPCODE_MODEL = "qwen2.5:3b"` and so on. No API key is needed, the model costs nothing and your DeepSeek key is not sent to it. Web tools and plugins still reach the internet when you use them.
+
+deepcode then uses small-model mode: a short prompt that lists your files, six basic tools (plus any toolset you name in `DEEPCODE_TOOLSETS`), no thinking, and help when the model writes a tool call as text, stops at a plan, repeats an edit, breaks a JavaScript or JSON file or drops an export. Edits and commands still ask first. Small models make many mistakes, and may say that something is done when it is wrong: check each diff. For a large local model, set `DEEPCODE_SMALL_MODEL=0` to get the full prompt and all tools.
 
 ## The experience
 

@@ -1,0 +1,155 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Agent } from '../src/agent.ts';
+import { loadConfig } from '../src/config.ts';
+import { recoverToolCall, SMALL_TOOLS, stoppedAtPlan } from '../src/small.ts';
+
+const LOCAL = { DEEPCODE_API_URL: 'http://localhost:11434/v1/chat/completions', DEEPCODE_MODEL: 'qwen2.5:3b' };
+
+function project(t: TestContext, files: Record<string, string>): string {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-small-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  for (const [n, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(cwd, n)), { recursive: true });
+    fs.writeFileSync(path.join(cwd, n), text);
+  }
+  return cwd;
+}
+
+/** A model that gives these replies in order. */
+function agent(cwd: string, env: Record<string, string>, replies: unknown[]) {
+  const bodies: Array<Record<string, any>> = [];
+  const auth: string[] = [];
+  const fetchImpl = (async (_u: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    auth.push(new Headers(init.headers).get('authorization') ?? '');
+    const delta = replies[Math.min(bodies.length, replies.length) - 1];
+    return new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  }) as unknown as typeof fetch;
+  return { a: new Agent({ cwd, config: loadConfig({ DEEPCODE_HOME: cwd, ...env }, cwd), fetchImpl }), bodies, auth };
+}
+
+test('config: a model on this computer needs no key, does not get the real one, costs nothing and uses small-model mode', () => {
+  const c = loadConfig({ ...LOCAL, DEEPSEEK_API_KEY: 'sk-real' });
+  assert.deepEqual([c.local, c.smallModel, c.apiKey, c.thinking, c.prices.input, c.prices.output], [true, true, 'local', 'disabled', 0, 0]);
+  const big = loadConfig({ ...LOCAL, DEEPCODE_SMALL_MODEL: '0', DEEPCODE_PRICE_INPUT: '2' });
+  assert.deepEqual([big.smallModel, big.thinking, big.prices.input], [false, 'enabled', 2]);
+  const cloud = loadConfig({ DEEPSEEK_API_KEY: 'sk-real' });
+  assert.deepEqual([cloud.local, cloud.smallModel, cloud.apiKey, cloud.thinking, cloud.prices.input], [false, false, 'sk-real', 'enabled', 0.28]);
+  for (const u of ['http://localhost.evil.example/v1', 'http://127.0.0.1.evil.example/v1', 'not a url']) assert.equal(loadConfig({ ...LOCAL, DEEPCODE_API_URL: u }).local, false);
+  const proxy = loadConfig({ DEEPCODE_API_URL: LOCAL.DEEPCODE_API_URL, DEEPSEEK_API_KEY: 'sk-real' });
+  assert.deepEqual([proxy.local, proxy.smallModel, proxy.apiKey, proxy.thinking], [false, false, 'sk-real', 'enabled']);
+  assert.equal(loadConfig({ ...LOCAL, DEEPCODE_MODEL: 'deepseek-r1:8b' }).local, true);
+});
+
+test('small mode: sends six tools, a short prompt with the file list, temperature 0 and no thinking', async (t) => {
+  const cwd = project(t, { 'src/net/retry.mjs': 'x', 'node_modules/a/i.js': 'x', '.env': 'x' });
+  const { a, bodies, auth } = agent(cwd, { ...LOCAL, DEEPSEEK_API_KEY: 'sk-real' }, [{ content: 'Hello.' }]);
+  assert.equal((await a.runTurn('hi')).status, 'done');
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(bodies[0].tools.map((x: any) => x.function.name).sort(), [...SMALL_TOOLS].sort());
+  assert.equal(bodies[0].temperature, 0);
+  assert.equal(bodies[0].reasoning_effort, 'none');
+  assert.match(bodies[0].messages[0].content, /- src\/net\/retry\.mjs/);
+  assert.doesNotMatch(bodies[0].messages[0].content, /node_modules|task_list|load_tools/);
+  assert.ok(!auth[0].includes('sk-real'));
+});
+
+test('without small mode the request keeps its form', async (t) => {
+  const cwd = project(t, {});
+  const text = '{"name": "write_file", "arguments": {"path": "a.txt", "content": "x"}}';
+  const { a, bodies } = agent(cwd, { DEEPSEEK_API_KEY: 'k' }, [{ content: text }]);
+  await a.runTurn('hi');
+  assert.equal(bodies.length, 1);
+  assert.equal('temperature' in bodies[0], false);
+  assert.ok(bodies[0].tools.some((x: any) => x.function.name === 'task_list'));
+  assert.equal(fs.existsSync(path.join(cwd, 'a.txt')), false);
+});
+
+test('small mode: a tool call written as text runs, but only after approval', async (t) => {
+  const cwd = project(t, {});
+  const text = 'Sure:\n```json\n{"name": "write_file", "parameters": {"path": "a.txt", "content": "{x}"}}\n```';
+  const file = path.join(cwd, 'a.txt');
+  for (const type of ['no', 'yes'] as const) {
+    const { a, bodies } = agent(cwd, { ...LOCAL }, [{ content: text }, { content: 'Done.' }]);
+    let asked = 0;
+    await a.runTurn('make a.txt', { approve: async () => (asked++, { type }) });
+    assert.equal(asked, 1);
+    assert.equal(fs.existsSync(file), type === 'yes');
+    const [call, result] = bodies[1].messages.slice(-2);
+    assert.equal(call.tool_calls[0].id, result.tool_call_id);
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), '{x}');
+});
+
+test('small mode: reads several ways of writing a call, and only for offered tools', () => {
+  const get = (s: string) => recoverToolCall(s, SMALL_TOOLS, 'x')?.function;
+  const want = { name: 'read_file', arguments: '{"path":"a"}' };
+  for (const s of ['{"name":"read_file","arguments":{"path":"a"}}', '<tool_call>{"name":"read_file","arguments":"{\\"path\\":\\"a\\"}"}</tool_call>', '[{"function":{"name":"read_file","parameters":{"path":"a"}}}]', 'read_file({"path":"a"})', 'Config is {"x":1}. read_file {"path":"a"} then edit_file({"path":"b"})']) assert.deepEqual(get(s), want, s);
+  for (const s of ['{"name":"load_tools","arguments":{}}', '{"name":"read_file","arguments":{"path":', '{"path":"a"}', 'no call here']) assert.equal(get(s), undefined, s);
+});
+
+test('small mode: one reminder when the model stops at a plan, none for a finished answer', async (t) => {
+  assert.equal(stoppedAtPlan('The port is 80, set in a.mjs.'), false);
+  const cwd = project(t, {});
+  const { a, bodies } = agent(cwd, { ...LOCAL }, [{ content: 'I will read the file.' }]);
+  assert.equal((await a.runTurn('fix it')).status, 'done');
+  assert.equal(bodies.length, 2);
+  assert.match(bodies[1].messages.at(-1).content, /Call the next tool now/);
+});
+
+test('small mode: a search without a match names files that fit', async (t) => {
+  const cwd = project(t, { 'src/net/retry.mjs': 'export const MAX = 7;\n' });
+  const { a, bodies } = agent(cwd, { ...LOCAL }, [{ tool_calls: [{ index: 0, id: 'c', function: { name: 'search_files', arguments: '{"pattern":"retry"}' } }] }, { content: 'Seven.' }]);
+  await a.runTurn('how many retries?');
+  assert.match(bodies[1].messages.at(-1).content, /No matches[^]*- src\/net\/retry\.mjs/);
+});
+
+const call = (name: string, args: object) => ({ tool_calls: [{ index: 0, id: 'c', function: { name, arguments: JSON.stringify(args) } }] });
+
+test('small mode: read_file gives no line numbers, so copied text matches', async (t) => {
+  const cwd = project(t, { 'a.json': '{\n  "port": 1\n}\n' });
+  const { a, bodies } = agent(cwd, LOCAL, [call('read_file', { path: 'a.json' }), { content: 'One.' }]);
+  await a.runTurn('which port?');
+  assert.match(bodies[1].messages.at(-1).content, /\n\{\n {2}"port": 1\n\}/);
+});
+
+test('small mode: warns when an edit breaks a file or drops an export, and names the files that use it', async (t) => {
+  const files = { 'a.mjs': 'export function one() {\n  return 1;\n}\nexport const two = 2;\n', 'use.mjs': "import { one } from './a.mjs';\none();\n", 'c.json': '{ "x": 1 }\n' };
+  const after = async (args: object, env: Record<string, string> = LOCAL): Promise<string> => {
+    const { a, bodies } = agent(project(t, files), env, [call('write_file', args), { content: 'Done.' }]);
+    await a.runTurn('change it', { approve: async () => ({ type: 'yes' }) });
+    return bodies[1].messages.at(-1).content;
+  };
+  assert.match(await after({ path: 'a.mjs', content: 'export function one() {\nexport const two = 2;\n}\n' }), /syntax error now/);
+  assert.match(await after({ path: 'c.json', content: '{ "x": 1, }' }), /not valid JSON/);
+  const gone = await after({ path: 'a.mjs', content: 'const one = () => 1;\nexport { one as uno };\nexport const two = 2;\n' });
+  assert.match(gone, /no longer exports one\.[^]*must be changed too: use\.mjs/);
+  assert.doesNotMatch(gone, /syntax error/);
+  assert.doesNotMatch(await after({ path: 'a.mjs', content: 'const one = () => 1;\nexport { one };\nexport const two = 3;\n' }), /WARNING/);
+  assert.doesNotMatch(await after({ path: 'a.mjs', content: 'broken {' }, { DEEPSEEK_API_KEY: 'k' }), /WARNING/);
+});
+
+test('small mode: an empty reply gets two reminders, then the turn ends', async (t) => {
+  const { a, bodies } = agent(project(t, {}), LOCAL, [{ content: '' }]);
+  await a.runTurn('fix it');
+  assert.deepEqual(bodies.map((b) => b.temperature), [0, 0.4, 0.4]);
+});
+
+test('small mode: a repeated edit is told that it is done, and a wrong one gets the file', async (t) => {
+  const cwd = project(t, { 'a.txt': 'new line\nrest\n' });
+  const run = async (args: object): Promise<string> => {
+    const { a, bodies } = agent(cwd, LOCAL, [call('edit_file', args), { content: 'Done.' }]);
+    await a.runTurn('change it', { approve: async () => ({ type: 'yes' }) });
+    return bodies[1].messages.at(-1).content;
+  };
+  assert.match(await run({ path: 'a.txt', old_string: 'old line', new_string: 'new line' }), /already contains your new text/);
+  assert.match(await run({ path: 'a.txt', old_string: 'old line', new_string: 'other' }), /The file is now:\nnew line\nrest/);
+  const outside = path.join(path.dirname(cwd), `${path.basename(cwd)}.txt`);
+  fs.writeFileSync(outside, 'private');
+  t.after(() => fs.rmSync(outside, { force: true }));
+  assert.doesNotMatch(await run({ path: `../${path.basename(outside)}`, old_string: 'x', new_string: 'y' }), /private/);
+});

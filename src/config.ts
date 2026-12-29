@@ -27,6 +27,10 @@ export interface Config {
   contextTokens: number;
   /** Toolsets whose schemas are sent to the model (core is always included; "plugins" enables plugin tools). */
   toolsets: string[];
+  /** The model runs on this computer: no key is needed and it costs nothing. */
+  local?: boolean;
+  /** Short prompt and few tools, for models of a few billion parameters (see small.ts). */
+  smallModel?: boolean;
   prices: Prices;
   historyFile: string;
   /** A request that receives no data for this long is treated as lost. */
@@ -53,23 +57,40 @@ export function deepcodeHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.DEEPCODE_HOME?.trim() ? path.resolve(env.DEEPCODE_HOME.trim()) : path.join(os.homedir(), '.deepcode');
 }
 
+function isLocal(url: string): boolean {
+  try {
+    return /^(localhost|127(\.\d+){3}|\[::1\])$/.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): Config {
   const home = deepcodeHome(env);
+  const apiUrl = env.DEEPCODE_API_URL?.trim() || env.DEEPSEEK_API_URL?.trim() || 'https://api.deepseek.com/chat/completions';
+  // A DeepSeek model name at a local address is a proxy to DeepSeek, not a model on this computer (those look like "deepseek-r1:8b").
+  const proxy = /^deepseek-[^:]*$/.test(env.DEEPCODE_MODEL?.trim() || 'deepseek-flash');
+  const local = isLocal(apiUrl) && !proxy;
+  const small = env.DEEPCODE_SMALL_MODEL?.trim();
   return {
     cwd,
-    apiKey: env.DEEPSEEK_API_KEY?.trim() || undefined,
-    apiUrl: env.DEEPCODE_API_URL?.trim() || env.DEEPSEEK_API_URL?.trim() || 'https://api.deepseek.com/chat/completions',
+    // A server on this computer needs no key, and does not get the real one.
+    apiKey: local ? 'local' : env.DEEPSEEK_API_KEY?.trim() || undefined,
+    apiUrl,
+    local,
+    smallModel: small ? small !== '0' : local,
     model: env.DEEPCODE_MODEL?.trim() || 'deepseek-flash',
-    thinking: env.DEEPCODE_THINKING?.trim() === 'disabled' ? 'disabled' : 'enabled',
+    // Thinking makes a small local model many times slower, so there it is off unless asked for.
+    thinking: (env.DEEPCODE_THINKING?.trim() || (local && small !== '0' ? 'disabled' : 'enabled')) === 'disabled' ? 'disabled' : 'enabled',
     reasoningEffort: env.DEEPCODE_REASONING_EFFORT?.trim() || 'low',
     maxTokens: Math.max(256, Math.floor(num(env.DEEPCODE_MAX_TOKENS, 16000))),
     maxIterations: Math.max(1, Math.floor(num(env.DEEPCODE_MAX_ITERATIONS, 30))),
     contextTokens: Math.max(4000, Math.floor(num(env.DEEPCODE_CONTEXT_TOKENS, 64000))),
     toolsets: parseToolsets(env.DEEPCODE_TOOLSETS),
     prices: {
-      input: num(env.DEEPCODE_PRICE_INPUT, 0.28),
-      cacheInput: num(env.DEEPCODE_PRICE_CACHE_INPUT, 0.028),
-      output: num(env.DEEPCODE_PRICE_OUTPUT, 0.42),
+      input: num(env.DEEPCODE_PRICE_INPUT, local ? 0 : 0.28),
+      cacheInput: num(env.DEEPCODE_PRICE_CACHE_INPUT, local ? 0 : 0.028),
+      output: num(env.DEEPCODE_PRICE_OUTPUT, local ? 0 : 0.42),
     },
     historyFile: path.join(home, 'history.jsonl'),
     idleTimeoutMs: Math.max(5, num(env.DEEPCODE_TIMEOUT, 120)) * 1000,

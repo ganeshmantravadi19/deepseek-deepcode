@@ -53,6 +53,8 @@ export interface StreamRequest {
   thinking: boolean;
   reasoningEffort?: string;
   maxTokens: number;
+  /** Left to the server when absent. */
+  temperature?: number;
   signal?: AbortSignal;
   onDelta?: StreamCallbacks;
   /** Give up when no data arrives for this long (keep-alive messages count as data). Default 120 s. */
@@ -115,13 +117,14 @@ function buildBody(req: StreamRequest, flags: BodyFlags): Record<string, unknown
     stream: true,
     max_tokens: req.maxTokens,
   };
+  if (req.temperature !== undefined) body.temperature = req.temperature;
   if (flags.streamOptions) body.stream_options = { include_usage: true };
   if (req.tools && req.tools.length) {
     body.tools = req.tools;
     body.tool_choice = 'auto';
   }
   if (flags.thinkingParam) body.thinking = { type: req.thinking ? 'enabled' : 'disabled' };
-  if (req.thinking && flags.reasoningEffort && req.reasoningEffort) body.reasoning_effort = req.reasoningEffort;
+  if (flags.reasoningEffort && req.reasoningEffort && (req.thinking || req.reasoningEffort === 'none')) body.reasoning_effort = req.reasoningEffort;
   return body;
 }
 

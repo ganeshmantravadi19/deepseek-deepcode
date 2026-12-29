@@ -136,6 +136,7 @@ export class App {
   private printBanner(): void {
     const lines = bannerLines({
       model: this.config.model,
+      local: this.config.local,
       cwd: this.cwd,
       thinking: this.config.thinking === 'enabled' ? 'on' : 'off',
       approveMode: this.config.autoApprove ? 'auto' : 'ask',
