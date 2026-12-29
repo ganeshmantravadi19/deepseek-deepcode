@@ -263,12 +263,18 @@ DOCS = Path(os.environ.get("DOCS_DIR", "docs"))
 
 
 def configure() -> None:
-    """DeepSeek through its OpenAI-compatible address. Any other provider works: see dspy.LM."""
+    """DeepSeek by default. DSPY_MODEL is "provider/model"; DSPY_API_BASE and DSPY_API_KEY are for other services."""
+    key = os.environ.get("DSPY_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
+    if not key:
+        raise SystemExit("Set DEEPSEEK_API_KEY first.")
+    base = os.environ.get("DSPY_API_BASE")
+    # "chat": without it DSPy 3.5 calls /responses for openai/ models, which many compatible services lack.
     dspy.configure(
         lm=dspy.LM(
-            "openai/" + os.environ.get("DSPY_MODEL", "deepseek-flash"),
-            api_base=os.environ.get("DSPY_API_BASE", "https://api.deepseek.com"),
-            api_key=os.environ["DEEPSEEK_API_KEY"],
+            os.environ.get("DSPY_MODEL", "deepseek/deepseek-flash"),
+            model_type="chat",
+            api_key=key,
+            **({"api_base": base} if base else {}),
         )
     )
 
@@ -435,7 +441,7 @@ python optimize.py optimize               # makes many model calls
 \`\`\`
 `;
 
-const FILES = { 'programs.py': PROGRAMS, 'optimize.py': OPTIMIZE, 'requirements.txt': 'dspy>=3,<4\n', 'README.md': README };
+const FILES = { 'programs.py': PROGRAMS, 'optimize.py': OPTIMIZE, 'requirements.txt': 'dspy>=3.5.1,<3.6\n', 'README.md': README };
 
 const dspyScaffold = {
   name: 'dspy_scaffold',
