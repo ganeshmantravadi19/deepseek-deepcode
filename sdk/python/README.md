@@ -4,7 +4,7 @@ Drive **deepcode** — the zero-dependency DeepSeek terminal coding agent — fr
 The package bundles the Node CLI (`src/` + `plugins/`), so the only prerequisites are:
 
 - Python 3.9+
-- Node.js 22.18+ on `PATH` (the CLI is plain TypeScript with zero npm dependencies)
+- Node.js 22.18+ (not 23.0 to 23.5) on `PATH` (the CLI is plain TypeScript with zero npm dependencies)
 - `DEEPSEEK_API_KEY` in the environment (or passed as `api_key=`)
 
 ```bash

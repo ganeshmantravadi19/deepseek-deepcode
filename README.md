@@ -30,7 +30,7 @@ deepcode --version
 
 The npm package is `deepseek-deepcode` (the `deepcode` name on npm is taken by an unrelated package) and it installs the **`deepcode`** command. The Python SDK is also `deepseek-deepcode` on PyPI and bundles the same CLI.
 
-Requires **Node 22.18 or newer** (Node 24 also works). Check with `node --version`; if yours is older, get a current one from [nodejs.org](https://nodejs.org/) or your version manager (for example `nvm install 24`).
+Requires **Node 22.18 or newer** (but not 23.0 to 23.5). Check with `node --version`; if yours is older, get a current one from [nodejs.org](https://nodejs.org/) or your version manager (for example `nvm install 24`).
 
 Then, in any project:
 

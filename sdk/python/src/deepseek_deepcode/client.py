@@ -179,7 +179,7 @@ class DeepCode:
         # Node runs TypeScript files by default from 22.18 and, in the 23 line, from 23.6.
         if (major, minor) >= (22, 18) and not (major == 23 and minor < 6):
             return ""
-        return f"deepcode needs Node.js 22.18 or newer, but {self.node} is {out}. Install a current Node.js (https://nodejs.org) or pass node=."
+        return f"deepcode needs Node.js 22.18 or newer (not 23.0 to 23.5), but {self.node} is {out}. Install a current Node.js (https://nodejs.org) or pass node=."
 
     @staticmethod
     def _stop(proc: "subprocess.Popen[bytes]") -> None:
