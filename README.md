@@ -95,7 +95,7 @@ Read-only/local tools run automatically; the confirm tools are `edit_file`, `wri
 
 | Area | Tools |
 |---|---|
-| Coding | `read_file`, `list_dir`, `search_files`, `edit_file` (exact unique string replace, keeps line endings and the byte order mark; refuses files that are not UTF-8), `write_file`, `run_command` (streams output, timeout, kill tree on cancel) — all confined to the working directory |
+| Coding | `read_file`, `list_dir`, `search_files`, `edit_file` (exact unique string replace, keeps line endings and the byte order mark; refuses files that are not UTF-8), `write_file` — these file tools are confined to the working directory. `run_command` (streams output, timeout, kill tree on cancel) starts there but is not confined: an approved command runs with your permissions |
 | Task memory | `task_list` — persistent goal + checklist + request log in `.deepcode/tasks.json` (`show`, `set_goal`, `add`, `update`, `remove`, `clear`); injected into every request with a Non-committed work section (tasks in progress/pending/blocked, git status, files changed by deepcode). The section is omitted when the code is fresh (nothing pending, clean tree, no edits) |
 | Plugins | `plugin_skill` (read plugin skills on demand) + tools from enabled plugins |
 
