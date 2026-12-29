@@ -135,7 +135,8 @@ export class Editor {
     const up = total - 1 - cursorRow;
     if (up > 0) out += `\x1b[${up}A`;
     out += '\r';
-    if (cursorCol > 0) out += `\x1b[${cursorCol}C`;
+    const column = this.prompt.width + cursorCol;
+    if (column > 0) out += `\x1b[${column}C`;
     out += '\x1b[?25h';
     this.term.write(out);
     this.drawnRows = total;

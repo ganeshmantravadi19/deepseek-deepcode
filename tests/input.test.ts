@@ -143,3 +143,20 @@ test('editor: shows a slash-command hint line while typing a slash', async () =>
   fake2.feed({ type: 'enter' });
   assert.equal(await p2, 'plain text');
 });
+
+test('editor: the cursor stands right after the typed text, on every row', () => {
+  /** Column of the cursor after the last redraw. */
+  const column = (fake: FakeTerminal): number => Number(/\r(?:\x1b\[(\d+)C)?\x1b\[\?25h$/.exec(fake.written)?.[1] ?? 0);
+  const fake = new FakeTerminal();
+  const ed = new Editor(fake as never);
+  void ed.ask({ text: '> ', width: 2 });
+  assert.equal(column(fake), 2); // empty: after the prompt
+  fake.feed({ type: 'text', text: 'hello' });
+  assert.equal(column(fake), 7);
+  fake.feed({ type: 'left' });
+  assert.equal(column(fake), 6);
+  fake.feed({ type: 'right' }, { type: 'text', text: '日本' });
+  assert.equal(column(fake), 11); // wide characters take two columns
+  fake.feed({ type: 'newline' }, { type: 'text', text: 'ab' });
+  assert.equal(column(fake), 4); // further rows are indented like the first
+});
