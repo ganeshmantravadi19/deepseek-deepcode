@@ -4,6 +4,36 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-29
+
+### Added
+- `deepcode --continue` goes on with the last conversation in a folder; `deepcode --resume [id]` and `/resume` reopen an earlier one. Conversations are saved after every step in `~/.deepcode/sessions`, so a closed window loses nothing. `DEEPCODE_NO_SESSIONS=1` switches saving off.
+- `run_background` starts a command that runs on for as long as it needs, such as a training run; `background_status` and `/jobs` show it. The model is told when it ends.
+- `search_files` finds files and folders by name (`names: true`).
+- `move_code` and `rename_code` move or rename a function, class, constant or type of a JavaScript or TypeScript module and correct every import in one step.
+- Local models: when tests keep failing, up to three attempts from the same files; the one with the fewest failing tests stays.
+- Local models: when one gets stuck and a real `DEEPSEEK_API_KEY` is set, deepcode offers to hand the request over to DeepSeek. It asks every time.
+- `/init` writes or improves `DEEPCODE.md`, the project guide.
+- A notice at the start when `DEEPSEEK_API_KEY` is still example text, with the command that saves a real key.
+
+### Changed
+- Commands that only show something of the project, such as `dir`, `type`, `git status` or `git log`, run without asking. Anything else still asks, also when in doubt. `DEEPCODE_ASK_ALWAYS=1` brings the question back.
+- The system prompt, with the task list, stays the same during a request. Before, every change of the task list made DeepSeek bill the whole conversation again at the uncached price.
+- Of the finished tasks, only the last five are sent to the model.
+- At the step limit (`DEEPCODE_MAX_ITERATIONS`) deepcode asks whether to go on, with the tasks done and the cost so far. If not, and in one-shot runs, the model says what is done and what is open instead of just stopping.
+- When an inline Python or Node script fails over its quoting, the model is told to write it to a file.
+- Command output on screen is shortened to its first six and last four lines; the model still gets all of it.
+- Boxes share one width, the approval question is shorter and goes away once answered, and other keys get a hint.
+- deepcode answers greetings directly and no longer picks up tasks from an earlier session unless asked.
+
+### Fixed
+- Saved requests were cut at 300 characters, so a longer one was partly lost once the chat was compacted. The last three are now kept up to 4,000 characters, with `sk-` keys left out.
+- A reminder from deepcode counted as a request of the user when the chat was compacted, so the real request could be dropped.
+- Local models: a name that a changed file uses without importing it is reported, and such work is no longer called done. Code that is deleted before it stands elsewhere is pointed to `move_code`.
+- A local model that repeated the same step, often because it was done, ran on to the step limit. It is now asked for its answer.
+- `node --test` passed without running anything when deepcode itself was started from a Node test.
+- The screen stood still while a command ran and while the model worked on its next step. Both now show a running time, and Python scripts show their output at once.
+
 ## [1.1.0] — 2026-12-29
 
 ### Added
@@ -60,6 +90,7 @@ First stable release of deepcode as the `deepseek-deepcode` package (command: `d
 - `DEEPCODE.md` instruction format with `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` fallback.
 - Python SDK (`deepseek-deepcode` on PyPI) bundling the same CLI.
 
+[1.2.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.2.0
 [1.1.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.1.0
 [1.0.1]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.0.1
 [1.0.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.0.0

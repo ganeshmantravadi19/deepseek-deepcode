@@ -16,7 +16,7 @@ import { palette, glyph, S } from './theme.ts';
 import type { DiffRow } from './diff.ts';
 import type { ToolPreview, ToolResult } from './tools/types.ts';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 export const THINK_TAIL_LINES = 6;
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -86,7 +86,7 @@ export interface BannerInfo {
 }
 
 export function bannerLines(info: BannerInfo): string[] {
-  const total = Math.max(48, Math.min(info.width, 84));
+  const total = Math.max(48, Math.min(info.width, 96));
   const innerW = total - 4;
   const border: Style = { fg: palette.borderAccent };
   const out: string[] = [];
@@ -98,7 +98,7 @@ export function bannerLines(info: BannerInfo): string[] {
   const line3 =
     (info.approveMode === 'auto'
       ? style('auto-approve enabled (DEEPCODE_AUTO_APPROVE)', { fg: palette.yellow })
-      : style('asks before writes & shell commands', { fg: palette.dim })) +
+      : style('asks before changes & commands', { fg: palette.dim })) +
     DIM_SEP() +
     style('/help', { fg: palette.cyan }) +
     style(' commands', { fg: palette.dim }) +
@@ -124,6 +124,7 @@ export function statusLine(opts: {
   costUsd: number;
   edits: number;
   tasks?: { done: number; total: number };
+  jobs?: { running: number; total: number };
 }): string {
   const parts: string[] = [style(visibleText(opts.model), { fg: palette.accent })];
   parts.push(style(`thinking ${opts.thinking}`, { fg: palette.dim }));
@@ -135,6 +136,7 @@ export function statusLine(opts: {
   if (opts.tasks && opts.tasks.total > 0) {
     parts.push(style(`tasks ${opts.tasks.done}/${opts.tasks.total}`, { fg: opts.tasks.done >= opts.tasks.total ? palette.green : palette.accent }));
   }
+  if (opts.jobs?.total) parts.push(style(opts.jobs.running ? `${opts.jobs.running} running in the background` : 'background work ended', { fg: palette.accent }) + style(' /jobs', { fg: palette.dim }));
   return '  ' + parts.join(DIM_SEP());
 }
 
@@ -327,16 +329,49 @@ export function commandCardLines(command: string, width: number, title = 'run_co
 }
 
 export function approvalLine(defName: string, kind: 'diff' | 'command' | 'note'): string {
-  const question = kind === 'command' ? 'Run this command?' : kind === 'diff' ? 'Apply this change?' : `Allow ${defName}?`;
+  const question = kind === 'command' ? 'Run this command?' : kind === 'diff' ? 'Apply change?' : `Allow ${defName}?`;
   const key = (k: string, label: string): string =>
     style(`[${k}]`, { fg: palette.brand, bold: true }) + ' ' + style(label, { fg: palette.text });
   const options: string[] = [];
   if (kind === 'command') {
-    options.push(key('y', 'run'), key('n', 'reject'), key('a', `always allow ${defName} this session`), key('e', 'edit/feedback'));
+    options.push(key('y', 'run'), key('n', 'no'), key('a', 'always this session'), key('e', 'feedback'));
   } else {
-    options.push(key('y', 'apply'), key('n', 'reject'), key('a', `always allow ${defName} this session`), key('e', 'edit/feedback'));
+    options.push(key('y', 'apply'), key('n', 'no'), key('a', 'always this session'), key('e', 'feedback'));
   }
   return '  ' + style(question, { fg: palette.bright, bold: true }) + '  ' + options.join('  ') + '  ' + style(glyph.pointer + ' ', { fg: palette.accent, bold: true });
+}
+
+const PREVIEW_HEAD = 6;
+const PREVIEW_TAIL = 4;
+
+/** What the screen shows of a command's output: the first lines while it runs, and the last ones at the end. */
+export class OutputPreview {
+  private shown = 0;
+  private tail: string[] = [];
+  private blank = false;
+  /** Lines so far that were not printed. */
+  hidden = 0;
+
+  /** True when the line should be printed now. Repeated blank lines count as one. */
+  add(line: string): boolean {
+    const blank = line.trim() === '';
+    if (blank && this.blank) return false;
+    this.blank = blank;
+    if (this.shown < PREVIEW_HEAD) {
+      this.shown++;
+      return true;
+    }
+    this.hidden++;
+    this.tail.push(line);
+    if (this.tail.length > PREVIEW_TAIL) this.tail.shift();
+    return false;
+  }
+
+  /** The end of the output, after a note on what was left out. */
+  rest(): string[] {
+    const left = this.hidden - this.tail.length;
+    return [...(left > 0 ? [`… ${left} more line${left === 1 ? '' : 's'} (the model gets them)`] : []), ...this.tail];
+  }
 }
 
 /** Final one-line result for a finished tool call. */
@@ -360,15 +395,18 @@ export function toolEndLine(defName: string, result: ToolResult): string {
 // ---------------------------------------------------------------------------
 
 export function helpLines(width: number): string[] {
-  const total = Math.max(48, Math.min(width, 92));
+  const total = Math.max(48, Math.min(width, 96));
   const innerW = total - 4;
   const border: Style = { fg: palette.border };
   const k = (cmd: string, desc: string): string => style(cmd.padEnd(20), { fg: palette.brand, bold: true }) + style(desc, { fg: palette.text });
   const lines: string[] = [
     style('Commands', { fg: palette.accent, bold: true }),
     k('/help', 'show this help'),
+    k('/init', 'write or improve DEEPCODE.md, the project guide'),
     k('/clear', 'clear the conversation, counters, edit log and task memory'),
     k('/task', 'show task memory; add <title> · start/done/block <id> · goal <text> · clear'),
+    k('/jobs', 'show the commands running in the background; /jobs J1 for more of its output'),
+    k('/resume [id or words]', 'go back to an earlier conversation of this folder'),
     k('/diff', 'show every file change made this session'),
     k('/thinking [mode]', 'cycle or set: collapse · keep · quiet'),
     k('/cost', 'session token and cost breakdown'),
@@ -386,8 +424,10 @@ export function helpLines(width: number): string[] {
     style('Tools (read-only tools run automatically; writes and shell commands ask first)', { fg: palette.accent, bold: true }),
     k('read_file · list_dir · search_files', 'explore the repo'),
     k('edit_file · write_file', 'diff preview, then [y] apply [n] reject [a] always [e] feedback'),
+    k('move_code · rename_code', 'move or rename JS/TS code and correct every import'),
     k('run_command', 'command box, then [y] run [n] reject [a] always [e] feedback'),
-    k('task_list', 'persistent goal + task list (.deepcode/tasks.json), injected every request'),
+    k('task_list', 'persistent goal + task list (.deepcode/tasks.json)'),
+    k('run_background · background_status', 'start a long command, look at it, wait for it'),
     k('web_search · web_fetch', 'web search (DuckDuckGo) and page reading'),
     k('bio_search · bio_fetch', 'PubMed, UniProt, PDB, PubChem, ClinicalTrials.gov'),
     k('patent_search · patent_fetch', 'Google Patents search; abstract, claims, description'),
@@ -452,6 +492,7 @@ export function statsLine(opts: {
 
 export function previewToDiffCard(p: ToolPreview, width: number): string[] {
   if (p.kind === 'command') return commandCardLines(p.command ?? '', width, p.title === 'run_command' ? 'run_command' : p.title);
+  if (p.files) return p.files.flatMap((f) => previewToDiffCard(f, width));
   if (p.kind === 'diff' && p.summary) {
     return diffCardLines({
       title: p.title,

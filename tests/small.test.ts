@@ -49,12 +49,12 @@ test('config: a model on this computer needs no key, does not get the real one, 
   assert.equal(loadConfig({ DEEPCODE_THINKING: 'check' }).thinking, 'enabled');
 });
 
-test('small mode: sends six tools, a short prompt with the file list, temperature 0 and no thinking', async (t) => {
+test('small mode: sends eight tools, a short prompt with the file list, temperature 0 and no thinking', async (t) => {
   const cwd = project(t, { 'src/net/retry.mjs': 'x', 'node_modules/a/i.js': 'x', '.env': 'x' });
   const { a, bodies, auth } = agent(cwd, { ...LOCAL, DEEPSEEK_API_KEY: 'sk-real' }, [{ content: 'Hello.' }]);
   assert.equal((await a.runTurn('hi')).status, 'done');
   assert.equal(bodies.length, 1);
-  assert.deepEqual(bodies[0].tools.map((x: any) => x.function.name).sort(), ['edit_file', 'list_dir', 'read_file', 'run_command', 'search_files', 'write_file']);
+  assert.deepEqual(bodies[0].tools.map((x: any) => x.function.name).sort(), ['edit_file', 'list_dir', 'move_code', 'read_file', 'rename_code', 'run_command', 'search_files', 'write_file']);
   assert.ok(bodies[0].messages[0].content.length < 2500);
   assert.equal(bodies[0].temperature, 0);
   assert.equal(bodies[0].reasoning_effort, 'none');

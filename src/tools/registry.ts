@@ -17,6 +17,7 @@ import { dataikuGuideTool, kubectlCliTool, kubernetesGuideTool, palantirGuideToo
 import { mermaidCheckTool, mermaidCreateTool } from './mermaid.ts';
 import { documentEditTool, documentReadTool, documentWriteTool } from './documents.ts';
 import { dataExploreTool } from './eda.ts';
+import { moveCodeTool, renameCodeTool } from './refactor.ts';
 import { editFileTool, listDirTool, readFileTool, searchFilesTool, writeFileTool } from './fs-tools.ts';
 import { gxpGuideTool, gxpRtmTool } from './gxp.ts';
 import { mathEvalTool, oeisSearchTool } from './math.ts';
@@ -26,7 +27,7 @@ import { patentFetchTool, patentSearchTool } from './patent.ts';
 import { physicsConstantsTool, physicsSearchTool } from './physics.ts';
 import { codeReviewTool, securityScanTool } from './review.ts';
 import { depVulnScanTool, headerAuditTool } from './secaudit.ts';
-import { runCommandTool } from './shell.ts';
+import { backgroundStatusTool, runBackgroundTool, runCommandTool } from './shell.ts';
 import { taskListTool } from './task-tool.ts';
 import { taxonomyFetchTool, taxonomySearchTool } from './taxonomy.ts';
 import { colorTool, fontSearchTool, iconGetTool, iconSearchTool, uiGuideTool } from './ui-tools.ts';
@@ -154,8 +155,12 @@ export const TOOLS: ToolDef[] = [
   listDirTool,
   searchFilesTool,
   editFileTool,
+  moveCodeTool,
+  renameCodeTool,
   writeFileTool,
   runCommandTool,
+  runBackgroundTool,
+  backgroundStatusTool,
   // persistent task memory + plugin skills + toolset loading
   taskListTool,
   pluginSkillTool,
@@ -302,7 +307,7 @@ export const TOOLSETS: Record<string, string> = {
 };
 
 const GROUP_OF: Record<string, string> = {
-  read_file: 'core', list_dir: 'core', search_files: 'core', edit_file: 'core', write_file: 'core', run_command: 'core',
+  read_file: 'core', list_dir: 'core', search_files: 'core', edit_file: 'core', write_file: 'core', move_code: 'core', rename_code: 'core', run_command: 'core', run_background: 'core', background_status: 'core',
   task_list: 'core', plugin_skill: 'core',
   web_search: 'web', web_fetch: 'web',
   bio_search: 'bio', bio_fetch: 'bio',

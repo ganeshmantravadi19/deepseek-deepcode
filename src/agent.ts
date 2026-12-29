@@ -2,15 +2,20 @@
  * Agent loop: stream an assistant reply, run any tool calls under the approval
  * policy, feed results back, repeat until the model answers without tools.
  */
-import { emptyUsage, addUsage, type Usage } from './usage.ts';
+import { emptyUsage, addUsage, costOf, type Usage } from './usage.ts';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { Config } from './config.ts';
 import { TaskStore } from './tasks.ts';
 import { gitStatusSummary, type GitStatusSummary } from './gitinfo.ts';
+import { Jobs } from './jobs.ts';
+import { onlyLooks } from './readonly.ts';
+import type { Conversation } from './sessions.ts';
 import { buildSystemPrompt } from './prompt.ts';
 import { defaultFlags, streamChat, isAbortError, LlmError, type ChatMessage, type ToolCall } from './llm.ts';
 import { activeToolNames, activeToolSpecs, toolsetOf, getTool, listSkills, parseToolArgs, toolsetNames } from './tools/registry.ts';
-import { connectedFiles, DO_IT_NOW, editHint, editWarnings, finalCheck, readOrEmpty, recoverToolCall, searchHint, SMALL_TOOLS, stoppedAtPlan, withoutLineNumbers } from './small.ts';
+import { connectedFiles, DO_IT_NOW, editHint, editWarnings, brokenAfter, failedCount, finalCheck, freshStart, hasScripts, isTestCommand, moveHint, readOrEmpty, recoverToolCall, searchHint, SMALL_TOOLS, stillFails, stoppedAtPlan, withoutLineNumbers, WRAP_UP } from './small.ts';
+import { applyChanges, previewChanges, type FileChange } from './tools/refactor.ts';
 import type { ToolDef, ToolPreview, ToolResult, ToolRuntime } from './tools/types.ts';
 
 export type ApprovalDecision =
@@ -42,12 +47,16 @@ export interface TurnHooks {
   onContentDelta?: (delta: string) => void;
   onAssistantMessage?: (info: AssistantInfo) => void;
   onToolCall?: (call: ToolCall, def: ToolDef | undefined, args: Record<string, unknown> | null, parseError?: string) => void;
+  /** Asks whether a larger model should take over. Without it, nothing is handed over. */
+  handover?: (req: HandoverRequest) => Promise<boolean>;
   approve?: (req: ApprovalRequest) => Promise<ApprovalDecision>;
   onToolStart?: (call: ToolCall, def: ToolDef, args: Record<string, unknown>) => void;
   onToolEnd?: (call: ToolCall, def: ToolDef | undefined, result: ToolResult, args: Record<string, unknown> | null) => void;
   onOutput?: (chunk: string) => void;
   onIterationLimit?: (limit: number) => void;
   /** Called when older chat messages are dropped or old tool outputs trimmed to stay within the context budget (task memory is kept). */
+  /** The step limit is reached: true allows as many steps again. Without this hook the turn ends with a status report. */
+  moreSteps?: (used: number) => Promise<boolean>;
   onCompacted?: (droppedMessages: number, estimatedTokens: number, trimmedToolResults: number) => void;
 }
 
@@ -57,12 +66,26 @@ export interface TurnOutcome {
   error?: string;
   /** Why the model's last reply ended, as reported by the API. */
   finishReason?: string | null;
+  /** A small model got no further; a larger one may. */
+  stuck?: boolean;
+  /** The larger model that took over, after the user agreed. */
+  handedTo?: string;
+}
+
+export interface HandoverRequest {
+  /** Why the small model stopped. */
+  reason: string;
+  model: string;
+  /** Where the request and the files it reads would go. */
+  host: string;
 }
 
 export interface SessionEdit {
   before: string | null;
   after: string;
 }
+
+const WHERE_IT_STANDS = 'The step limit of this turn is reached, so call no more tools. Say briefly what is done, what is still open, and which programs you started that may still be running. Claim nothing you have not checked.';
 
 const MAX_TOOL_RESULT_CHARS = 100_000;
 
@@ -76,8 +99,8 @@ function capForModel(text: string): string {
 export class Agent {
   readonly config: Config;
   readonly cwd: string;
-  /** Persistent task memory (.deepcode/tasks.json), injected into every request. */
-  readonly tasks: TaskStore;
+  /** Persistent task memory (.deepcode/tasks.json). */
+  tasks: TaskStore;
   messages: ChatMessage[] = [];
   usage: Usage = emptyUsage();
   turns = 0;
@@ -86,12 +109,24 @@ export class Agent {
   /** Files changed this session: first-seen content before, latest content after. */
   edits = new Map<string, SessionEdit>();
   private controller: AbortController | null = null;
+  /** The larger model at work, and what such models used in this session. */
+  private helper: Agent | null = null;
+  handoverUsage: Usage = emptyUsage();
   readonly fetchImpl: typeof fetch | undefined;
   /** Prompt tokens reported by the last API response (used to trigger context compaction). */
   private lastPromptTokens = 0;
   private compactedMessagesTotal = 0;
   private readonly bodyFlags = defaultFlags();
-  private currentNudge: string | undefined;
+  /** Commands running in the background; they outlive a turn. */
+  jobs = new Jobs();
+  /** Called whenever the conversation has moved on, to save it. */
+  onProgress: (() => void) | undefined;
+  private resumed: string | undefined;
+  /**
+   * The system prompt of this turn. DeepSeek bills text it has seen before at a small part of the price, but only up to
+   * the first change. With a task list that changed at every step, each step cost up to ten times as much.
+   */
+  private turnPrompt: string | null = null;
   private gitCache: { at: number; value: GitStatusSummary | null } | null = null;
   /** Toolsets whose schemas are sent to the model; "core" is always kept. */
   private activeToolsets: Set<string>;
@@ -113,9 +148,11 @@ export class Agent {
   /** False once the server said that the model cannot think. */
   private canThink = true;
   private reminder: ChatMessage | undefined;
+  private readonly reminders = new WeakSet<ChatMessage>();
 
   private remind(content: string): void {
     this.reminder = { role: 'user', content };
+    this.reminders.add(this.reminder);
     this.messages.push(this.reminder);
   }
 
@@ -129,7 +166,21 @@ export class Agent {
     const names = activeToolNames(this.activeToolsets);
     if (!this.config.smallModel) return names;
     const asked = new Set([...this.activeToolsets].filter((s) => s !== 'core'));
-    return names.filter((n) => SMALL_TOOLS.includes(n) || asked.has(toolsetOf(n)));
+    const scripts = hasScripts(this.cwd);
+    return names.filter((n) => (SMALL_TOOLS.includes(n) && (scripts || !/^(move|rename)_code$/.test(n))) || asked.has(toolsetOf(n)));
+  }
+
+  /** Adds a reminder, and background commands that have ended, to the newest tool result. */
+  private addNews(nudge: string | undefined): void {
+    const last = this.messages.at(-1);
+    if (last?.role !== 'tool' || typeof last.content !== 'string') return;
+    const news = nudge ? [nudge] : [];
+    for (const j of this.jobs.list) {
+      if (!j.ended || j.told) continue;
+      j.told = true;
+      news.push(`Background command ${j.id} has ended with ${j.ended}. background_status shows its output.`);
+    }
+    if (news.length) last.content += `\n\n[deepcode] ${news.join('\n')}`;
   }
 
   private editedFiles(): string[] {
@@ -145,12 +196,13 @@ export class Agent {
     return value;
   }
 
-  /** The code-rendered task-memory block injected into every request. */
+  /** The code-rendered task-memory block of the system prompt. */
   memoryBlock(): string {
     return this.tasks.memoryBlock({
       compactedMessages: this.compactedMessagesTotal,
       editedFiles: this.editedFiles(),
-      nudge: this.currentNudge,
+      resumed: this.resumed,
+      jobs: this.jobs.list.map((j) => this.jobs.line(j)),
       git: this.gitStatus(),
     });
   }
@@ -159,14 +211,45 @@ export class Agent {
   clear(): void {
     this.messages = [];
     this.usage = emptyUsage();
+    this.handoverUsage = emptyUsage();
     this.edits.clear();
     this.turns = 0;
     this.tasks.clear();
     this.lastPromptTokens = 0;
     this.compactedMessagesTotal = 0;
-    this.currentNudge = undefined;
+    this.resumed = undefined;
     this.gitCache = null;
     this.activeToolsets = this.resolveToolsets(this.config.toolsets);
+  }
+
+  conversation(): Conversation {
+    return {
+      messages: this.messages,
+      usage: this.usage,
+      handoverUsage: addUsage(this.handoverUsage, this.helper?.usage ?? {}),
+      turns: this.turns,
+      compacted: this.compactedMessagesTotal,
+      promptTokens: this.lastPromptTokens,
+      toolsets: [...this.activeToolsets],
+      jobs: [...this.jobs.list],
+    };
+  }
+
+  /** Go on with a saved conversation. Task memory belongs to the folder and stays as it is. */
+  restore(c: Conversation): void {
+    this.messages = c.messages;
+    this.usage = c.usage;
+    this.handoverUsage = c.handoverUsage;
+    this.turns = c.turns;
+    this.compactedMessagesTotal = c.compacted;
+    this.lastPromptTokens = c.promptTokens;
+    this.activeToolsets = this.resolveToolsets([...(this.config.toolsets ?? []), ...c.toolsets]);
+    this.jobs = new Jobs();
+    this.jobs.restore(c.jobs);
+    this.edits.clear();
+    this.reminder = undefined;
+    this.gitCache = null;
+    this.resumed = new Date().toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
   }
 
   /** Normalise a toolset list into an active set: "core" always on, "all" expands, unknown names dropped. */
@@ -182,16 +265,16 @@ export class Agent {
 
   /** A deterministic reminder for the model when it has not touched the task list yet this turn. */
   private nudgeFor(iteration: number, usedTaskTool: boolean): string | undefined {
-    if (iteration === 0 || usedTaskTool || this.config.smallModel) return undefined;
+    if (iteration % 10 !== 1 || usedTaskTool || this.config.smallModel) return undefined;
     const st = this.tasks.getState();
     if (st.tasks.length === 0) {
-      return 'Task memory reminder: no tasks recorded for this request yet. Call task_list { "action": "add", "goal": "<the user\'s request>", "titles": ["step 1", "step 2", ...] } now so the plan is stored before you continue.';
+      return 'Task memory reminder: no tasks recorded for this request yet. If it needs more than one step, call task_list { "action": "add", "goal": "<the user\'s request>", "titles": ["step 1", "step 2", ...] } now so the plan is stored before you continue.';
     }
     const hasActive = st.tasks.some((t) => t.status === 'in_progress');
     const hasPending = st.tasks.some((t) => t.status === 'pending');
     if (!hasActive && hasPending) {
       const next = st.tasks.find((t) => t.status === 'pending');
-      return `Task memory reminder: mark the task you are working on with task_list { "action": "update", "id": "${next!.id}", "status": "in_progress" } (and mark finished ones "done") so progress is recorded.`;
+      return `Task memory reminder: if this request is about a recorded task, mark it with task_list { "action": "update", "id": "${next!.id}", "status": "in_progress" } (and mark finished ones "done") so progress is recorded.`;
     }
     return undefined;
   }
@@ -210,13 +293,13 @@ export class Agent {
     //    first message and leaves the current user turn (at least user + reply) intact.
     let cut = -1;
     for (let i = msgs.length - 1; i >= 2; i--) {
-      if (msgs[i].role === 'user' && msgs.length - i >= 2) {
+      if (msgs[i].role === 'user' && !this.reminders.has(msgs[i]) && msgs.length - i >= 2) {
         cut = i;
         break;
       }
     }
     const estimate = this.lastPromptTokens;
-    if (cut >= 2 && msgs[msgs.length - 1].role === 'user') {
+    if (cut >= 2 && msgs[msgs.length - 1].role === 'user' && !this.reminders.has(msgs[msgs.length - 1])) {
       // A new request has just been added. Keep the turn before it only if that fits the budget.
       const share = (from: number): number => msgs.slice(from).reduce((n, m) => n + JSON.stringify(m).length, 0) / Math.max(1, JSON.stringify(msgs).length);
       if (estimate * share(cut) > limit) cut = msgs.length - 1;
@@ -247,19 +330,31 @@ export class Agent {
     return { droppedMessages: 0, droppedTokens: 0, trimmedToolResults: 0 };
   }
 
+  /** Tokens of this session, including those of a larger model that took over. */
+  get totalUsage(): Usage {
+    return addUsage(this.usage, addUsage(this.handoverUsage, this.helper?.usage ?? {}));
+  }
+
+  get costUsd(): number {
+    const helped = addUsage(this.handoverUsage, this.helper?.usage ?? {});
+    return costOf(this.usage, this.config.prices) + (this.config.handover ? costOf(helped, this.config.handover.prices) : 0);
+  }
+
   get busy(): boolean {
-    return this.controller !== null;
+    return this.controller !== null || this.helper !== null;
   }
 
   /** Cancel the current turn (Ctrl+C). Safe to call when idle. */
   cancel(): void {
     this.controller?.abort();
+    this.helper?.cancel();
   }
 
   private makeRuntime(signal: AbortSignal, hooks: TurnHooks): ToolRuntime {
     return {
       cwd: this.cwd,
       tasks: this.tasks,
+      jobs: this.jobs,
       signal,
       onOutput: hooks.onOutput,
       onFileEdited: (absPath, before, after) => {
@@ -278,8 +373,91 @@ export class Agent {
     };
   }
 
-  /** `newGoal`: this request stands on its own (one-shot runs), so an earlier goal in this folder does not apply. */
+  /**
+   * `newGoal`: this request stands on its own (one-shot runs), so an earlier goal in this folder does not apply.
+   * When a small model gets stuck, `hooks.handover` is asked whether a larger one should go on.
+   */
   async runTurn(userInput: string, hooks: TurnHooks = {}, opts: { newGoal?: boolean } = {}): Promise<TurnOutcome> {
+    if (this.helper) return { status: 'error', error: 'A turn is already running.' };
+    const own = await this.runOwnTurn(userInput, hooks, opts);
+    const larger = this.config.handover;
+    if (!own.stuck || !larger || !hooks.handover) return own;
+    const reason = own.error ?? 'The model got no further.';
+    if (!(await hooks.handover({ reason, model: larger.model, host: new URL(larger.apiUrl).host }))) return own;
+
+    // Older messages may have been dropped during the turn, so look the request up.
+    const start = Math.max(0, this.messages.findLastIndex((m) => m.role === 'user' && m.content === userInput));
+    const helper = new Agent({ config: { ...larger, autoApprove: this.config.autoApprove }, cwd: this.cwd, fetchImpl: this.fetchImpl });
+    // Files count as changed in this session from before the small model touched them.
+    helper.edits = this.edits;
+    helper.sessionAllow = this.sessionAllow;
+    helper.tasks = this.tasks;
+    helper.jobs = this.jobs;
+    this.helper = helper;
+    try {
+      let answer = '';
+      const outcome = await helper.runOwnTurn(this.handoverText(userInput, reason, start), { ...hooks, onAssistantMessage: (info) => {
+        if (!info.toolCalls.length) answer = info.content;
+        hooks.onAssistantMessage?.(info);
+      } }, { quiet: true });
+      // The small model goes on from what was done, without the failed steps in between.
+      if (outcome.status === 'done') {
+        this.messages.splice(start);
+        this.messages.push({ role: 'user', content: userInput }, { role: 'assistant', content: answer || 'Done.' });
+      }
+      return { ...outcome, handedTo: larger.model };
+    } finally {
+      this.handoverUsage = addUsage(this.handoverUsage, helper.usage);
+      this.helper = null;
+      this.onProgress?.();
+    }
+  }
+
+  private handoverText(request: string, reason: string, start: number): string {
+    const files = this.editedFiles();
+    const last = this.messages.slice(start).findLast((m) => m.role === 'tool' && /exit code|not ok|Error/i.test(String(m.content)));
+    return [
+      request,
+      '---',
+      `A smaller model tried this and stopped: ${reason}`,
+      files.length ? `Files it changed: ${files.join(', ')}. They may be wrong or half done, so read them before you go on.` : 'It changed no files.',
+      last ? `The last output it saw that points to a problem:\n${String(last.content).slice(0, 1500)}` : '',
+      'Finish the request above.',
+    ].filter(Boolean).join('\n\n');
+  }
+
+  /**
+   * Puts files back to an earlier state of this turn. It asks like any other write. Files that someone else changed in the
+   * meantime are left alone.
+   */
+  private async putBack(title: string, wanted: Map<string, string | null>, written: Map<string, string | null>, hooks: TurnHooks, rt: ToolRuntime): Promise<boolean> {
+    const changes: FileChange[] = [];
+    for (const [rel, after] of wanted) {
+      const abs = path.resolve(this.cwd, rel);
+      const before = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null;
+      if (before === after) continue;
+      if (before !== (written.get(rel) ?? null)) return false;
+      changes.push({ rel, before, after });
+    }
+    if (!changes.length) return true;
+    const def: ToolDef = { name: 'restore_files', description: title, parameters: {}, kind: 'write', confirm: true, summarize: () => title, execute: async () => ({ content: '' }) };
+    const call: ToolCall = { id: `restore_${this.turns}`, type: 'function', function: { name: def.name, arguments: '{}' } };
+    if (!this.config.autoApprove && !this.sessionAllow.has(def.name)) {
+      const decision = hooks.approve ? await hooks.approve({ call, def, args: {}, preview: { ...previewChanges(title, changes), title }, summary: title }) : { type: 'no' as const };
+      if (decision.type === 'always') this.sessionAllow.add(def.name);
+      if (decision.type !== 'yes' && decision.type !== 'always') return false;
+    }
+    try {
+      applyChanges(changes, rt);
+    } catch {
+      return false;
+    }
+    for (const c of changes) written.set(c.rel, c.after);
+    hooks.onToolEnd?.(call, def, { content: title, display: title, ok: true }, {});
+    return true;
+  }
+
+  private async runOwnTurn(userInput: string, hooks: TurnHooks, opts: { newGoal?: boolean; quiet?: boolean }): Promise<TurnOutcome> {
     if (!this.config.apiKey) {
       return { status: 'error', error: 'DEEPSEEK_API_KEY is not set.' };
     }
@@ -287,14 +465,18 @@ export class Agent {
 
     // A reminder that got no reply belongs to the turn that ended.
     if (this.reminder && this.messages.at(-1) === this.reminder) this.messages.pop();
-    this.messages.push({ role: 'user', content: userInput });
+    const request: ChatMessage = { role: 'user', content: userInput };
+    this.messages.push(request);
     // Task memory: remember the request; capture the first request as the goal automatically.
-    if (opts.newGoal) this.tasks.startRequest(userInput);
+    if (opts.quiet) {
+      // The request is already recorded.
+    } else if (opts.newGoal) this.tasks.startRequest(userInput);
     else {
       this.tasks.recordRequest(userInput);
       if (!this.tasks.getState().goal.trim()) this.tasks.setGoal(userInput);
     }
     this.turns++;
+    this.turnPrompt = null;
     let usedTaskTool = false;
     let reminders = 0;
     // Small-model mode: files whose text the model has seen, files it changed, and changes since the last check.
@@ -302,27 +484,60 @@ export class Agent {
     const changedFiles = new Set<string>();
     let unchecked = false;
     let checks = 0;
+    const originals = new Map<string, string>(); // text of the changed files before this turn
+    const missing = new Set<string>(); // those that did not exist
+    const written = new Map<string, string | null>(); // what this turn last wrote
+    /** The state of the changed files at the test run with the fewest failures. */
+    let best = null as { command: string; failed: number; files: Map<string, string | null> } | null;
+    let wrapUp: { failedEdit: boolean } | null = null;
+    const repeats = new Map<string, number>(); // calls that changed nothing or failed, since the last change
+    let failedTests = 0; // runs since the number of failing tests last went down
+    let fewest = Infinity;
+    let edits = 0;
+    let testedAt = -1; // the value of `edits` at the last failed test run
+    let failure: { command: string; output: string; edits: number } | null = null; // the last command, if it failed
+    let pushes = 0;
+    let hints = 0;
+    const hinted = new Set<string>(); // files for which moveHint has spoken: once is enough
+    let lastFailed = false; // the last call did not work
+    let restarts = 0;
     let thinkNext = false;
     let thoughts = 0;
     const controller = new AbortController();
     this.controller = controller;
     const signal = controller.signal;
     const rt = this.makeRuntime(signal, hooks);
-    const maxIter = this.config.maxIterations;
+    let maxIter = this.config.maxIterations;
+    let closing = false; // the limit is reached and the model says where things stand
+    const limitReached = (): TurnOutcome => ({ status: 'limit', error: `Stopped after ${maxIter} model steps without a final answer (DEEPCODE_MAX_ITERATIONS).`, stuck: this.config.smallModel });
 
     try {
-      for (let iteration = 0; iteration < maxIter; iteration++) {
+      for (let iteration = 0; ; iteration++) {
         if (signal.aborted) return { status: 'cancelled' };
+        if (iteration >= maxIter) {
+          const more = !this.config.smallModel && (await hooks.moreSteps?.(iteration)) === true;
+          if (signal.aborted) return { status: 'cancelled' };
+          if (more) maxIter += this.config.maxIterations;
+          else {
+            hooks.onIterationLimit?.(maxIter);
+            if (this.config.smallModel) return limitReached();
+            closing = true;
+            this.remind(WHERE_IT_STANDS);
+          }
+        }
 
-        // Refresh the deterministic reminder and compact the chat if the context budget was exceeded.
-        this.currentNudge = this.nudgeFor(iteration, usedTaskTool);
+        // News goes after the last result, so that everything before it stays as it was sent.
+        this.addNews(this.nudgeFor(iteration, usedTaskTool));
         const compacted = this.compactIfNeeded();
         if (compacted.droppedMessages > 0 || compacted.trimmedToolResults > 0) {
+          this.turnPrompt = null;
           hooks.onCompacted?.(compacted.droppedMessages, compacted.droppedTokens, compacted.trimmedToolResults);
         }
 
+        this.onProgress?.();
+        const system = this.config.smallModel ? this.systemPrompt : (this.turnPrompt ??= this.systemPrompt);
         const startedAt = Date.now();
-        const offered = this.offeredTools();
+        const offered = wrapUp ? [] : this.offeredTools();
         const think = thinkNext && this.canThink && this.config.thinkOnCheck === true && thoughts < 4;
         thinkNext = false;
         if (think) thoughts++;
@@ -332,10 +547,10 @@ export class Agent {
             apiUrl: this.config.apiUrl,
             apiKey: this.config.apiKey as string,
             model: this.config.model,
-            messages: [{ role: 'system', content: this.systemPrompt }, ...this.messages],
+            messages: [{ role: 'system', content: system }, ...this.messages],
             tools: activeToolSpecs(this.activeToolsets).filter((t) => offered.includes(t.function.name)),
             // After a reminder a little variation, or the model repeats the same reply.
-            temperature: this.config.smallModel ? (reminders ? 0.4 : 0) : undefined,
+            temperature: this.config.smallModel ? (restarts ? 0.7 : reminders ? 0.4 : 0) : undefined,
             thinking: this.config.thinking === 'enabled' || think,
             // Ollama turns thinking off with "none"; it does not know DeepSeek's "thinking" field.
             reasoningEffort: this.config.local && this.config.thinking === 'disabled' ? (think ? 'low' : 'none') : this.config.reasoningEffort,
@@ -355,6 +570,7 @@ export class Agent {
             this.canThink = false;
             continue;
           }
+          if (closing) return limitReached();
           if (err instanceof LlmError) return { status: 'error', error: err.message };
           return { status: 'error', error: (err as Error).message ?? String(err) };
         }
@@ -364,6 +580,8 @@ export class Agent {
           this.usage = addUsage(this.usage, res.usage);
           continue;
         }
+        // The tools stay in the request, because without them the whole prompt would be billed at the uncached price.
+        if (closing) res.toolCalls = [];
         if (this.config.smallModel && !res.toolCalls.length && res.finishReason !== 'length') {
           const call = recoverToolCall(res.content, offered, `text_${this.turns}_${iteration}`);
           if (call) res.toolCalls.push(call);
@@ -378,6 +596,7 @@ export class Agent {
         if (res.toolCalls.length) assistantMsg.tool_calls = res.toolCalls;
         if (this.config.thinking === 'enabled' && res.reasoning) assistantMsg.reasoning_content = res.reasoning;
         this.messages.push(assistantMsg);
+        this.onProgress?.();
 
         hooks.onAssistantMessage?.({
           content: res.content,
@@ -389,8 +608,23 @@ export class Agent {
           iteration,
         });
 
+        if (closing) return limitReached();
+        if (wrapUp) {
+          // Whatever it says, the state of the files decides.
+          if (res.toolCalls.length) {
+            this.messages.pop();
+            this.messages.push({ role: 'assistant', content: res.content || 'Stopped.' });
+          }
+          if (!failure && !wrapUp.failedEdit && res.content.trim() && res.finishReason !== 'length' && !brokenAfter(this.cwd, [...changedFiles]).length) return { status: 'done', finishReason: 'stop' };
+          return { status: 'incomplete', stuck: true, error: 'The model repeats the same step without getting further, so it was stopped. Try a smaller step or a larger model.' };
+        }
         if (res.toolCalls.length === 0) {
           const reason = res.finishReason;
+          if (this.config.smallModel && failure && changedFiles.size && failure.edits === edits && pushes < 3 && reason !== 'length') {
+            pushes++;
+            this.remind(stillFails(failure.command, failure.output));
+            continue;
+          }
           if (this.config.smallModel && reason !== 'length' && reminders < (res.content.trim() ? 1 : 2) && stoppedAtPlan(res.content)) {
             reminders++;
             this.remind(DO_IT_NOW);
@@ -400,7 +634,7 @@ export class Agent {
             checks++;
             unchecked = false;
             thinkNext = true;
-            this.remind(finalCheck(this.cwd, [...changedFiles], userInput));
+            this.remind(finalCheck(this.cwd, [...changedFiles], userInput, originals));
             continue;
           }
           if (reason === null || reason === 'stop' || reason === 'tool_calls') return { status: 'done', finishReason: reason };
@@ -410,10 +644,11 @@ export class Agent {
               : reason === 'content_filter'
                 ? 'The reply was withheld or cut by the API\'s content filter.'
                 : `The API ended the reply early (${reason}).`;
-          return { status: 'incomplete', error: why, finishReason: reason };
+          return { status: 'incomplete', error: why, finishReason: reason, stuck: this.config.smallModel && reason === 'length' };
         }
 
         const calls = res.toolCalls;
+        const counted = new Set<string>();
         let ci = 0;
 
         const finishCancelled = (fromIndex: number): TurnOutcome => {
@@ -429,13 +664,26 @@ export class Agent {
         const runOne = async (def: ToolDef, args: Record<string, unknown>): Promise<ToolResult> => {
           try {
             const small = this.config.smallModel === true;
-            const changes = small && ['edit_file', 'write_file'].includes(def.name) && typeof args.path === 'string' ? path.resolve(this.cwd, args.path) : '';
-            const before = changes ? readOrEmpty(changes) : '';
-            const result = await def.execute(args, rt);
-            if (changes && result.ok !== false) {
-              result.content += editWarnings(this.cwd, changes, before);
-              changedFiles.add(path.relative(this.cwd, changes).split(path.sep).join('/'));
-              unchecked = true;
+            const touched: Array<{ abs: string; before: string | null; after: string }> = [];
+            const result = await def.execute(args, small ? { ...rt, onFileEdited: (abs, before, after) => {
+              touched.push({ abs, before, after });
+              rt.onFileEdited?.(abs, before, after);
+            } } : rt);
+            for (const { abs, before, after } of touched) {
+              // move_code and rename_code have already followed every import.
+              if (def.name === 'edit_file' || def.name === 'write_file') result.content += editWarnings(this.cwd, abs, before ?? '');
+              const rel = path.relative(this.cwd, abs).split(path.sep).join('/');
+              changedFiles.add(rel);
+              if (!originals.has(rel)) {
+                originals.set(rel, before ?? '');
+                if (before === null) missing.add(rel);
+              }
+              written.set(rel, after);
+              if (after !== before) {
+                unchecked = true;
+                edits++;
+                repeats.clear();
+              }
             }
             if (small && def.name === 'read_file') result.content = withoutLineNumbers(result.content) + (result.ok !== false && typeof args.path === 'string' ? connectedFiles(this.cwd, path.resolve(this.cwd, args.path), seen) : '');
             if (small && def.name === 'search_files' && /^No matches/.test(result.content)) result.content += searchHint(this.cwd, args.pattern);
@@ -455,6 +703,13 @@ export class Agent {
         while (ci < calls.length) {
           if (signal.aborted) return finishCancelled(ci);
           const call = calls[ci];
+          const repeated = (c: ToolCall = call): void => {
+            const key = `${c.function.name} ${c.function.arguments}`;
+            // The same call twice in one reply is not yet a loop: the model has not seen the first result.
+            if (counted.has(key)) return;
+            counted.add(key);
+            repeats.set(key, (repeats.get(key) ?? 0) + 1);
+          };
 
           const def = getTool(call.function.name);
           let args: Record<string, unknown> | null = null;
@@ -514,22 +769,38 @@ export class Agent {
               for (const w of wave) recordResult(w.call, w.def, w.args, { content: 'Cancelled by the user.', display: `${w.def.name} cancelled`, ok: false });
               return finishCancelled(ci);
             }
-            wave.forEach((w, idx) => recordResult(w.call, w.def, w.args, results[idx]));
+            wave.forEach((w, idx) => {
+              recordResult(w.call, w.def, w.args, results[idx]);
+              repeated(w.call);
+              lastFailed = results[idx].ok === false;
+            });
             continue;
           }
 
-          if (def.confirm && !this.config.autoApprove && !this.sessionAllow.has(def.name)) {
+          const hint = this.config.smallModel && hints < 2 && !hinted.has(String(args.path)) ? moveHint(this.cwd, def.name, args, userInput) : '';
+          if (hint) {
+            hints++;
+            hinted.add(String(args.path));
+            recordResult(call, def, args, { content: hint, display: `${def.name} ${String(args.path)} · pointed to a tool that also corrects the imports`, ok: false });
+            ci++;
+            continue;
+          }
+          const looks = def.name === 'run_command' && !this.config.askAlways && typeof args.command === 'string' && onlyLooks(args.command, this.cwd);
+          if (def.confirm && !looks && !this.config.autoApprove && !this.sessionAllow.has(def.name)) {
             let preview: ToolPreview | null = null;
             try {
               preview = def.preview ? await def.preview(args, rt) : null;
             } catch (e) {
               const msg = (e as Error).message ?? String(e);
               recordResult(call, def, args, { content: `Error: ${msg}${this.hintFor(def.name, args, msg)}`, display: `${def.name} failed · ${msg.split('\n')[0].slice(0, 80)}`, ok: false });
+              repeated();
+              lastFailed = true;
               ci++;
               continue;
             }
             if (preview?.noop) {
               recordResult(call, def, args, { content: preview.noop, display: `${def.name} · ${preview.noop.slice(0, 80)}`, ok: true });
+              repeated();
               ci++;
               continue;
             }
@@ -549,6 +820,7 @@ export class Agent {
                 display: 'rejected by user',
                 ok: false,
               });
+              repeated();
               ci++;
               continue;
             }
@@ -577,19 +849,64 @@ export class Agent {
             recordResult(call, def, args, { content: 'Cancelled by the user.', display: `${def.name} cancelled`, ok: false });
             return finishCancelled(ci + 1);
           }
+          // Nobody was asked, so the screen has not shown the command yet.
+          if (looks) result.display = `${String(args.command).trim()} · ${(result.display ?? '').replace(/^run_command\s*(·\s*)?/, '')}`;
           if (def.name === 'run_command' && result.ok === false) thinkNext = true;
+          if (def.name === 'run_command' && !this.config.smallModel && /^\[[^\n]*timed out after/.test(result.content)) result.content += '\nIf it needs this long, start it with run_background instead.';
           if (def.name === 'task_list' && result.ok !== false) {
             usedTaskTool = true;
-            this.currentNudge = undefined;
           }
           recordResult(call, def, args, result);
           ci++;
+          if (this.config.smallModel) {
+            repeated();
+            lastFailed = result.ok === false;
+            if (def.name === 'run_command') {
+              failure = result.ok === false ? { command: String(args.command), output: result.content, edits } : null;
+              const failed = failure ? failedCount(result.content) : 0;
+              if (isTestCommand(args.command) && written.size && (!best || best.command !== args.command || failed < best.failed)) best = { command: String(args.command), failed, files: new Map(written) };
+              if (!isTestCommand(args.command)) {
+                // not a test run
+              } else if (!failure) failedTests = 0;
+              else if (edits !== testedAt) {
+                failedTests = failed < fewest ? 1 : failedTests + 1;
+                fewest = Math.min(fewest, failed);
+                testedAt = edits;
+              }
+            }
+            if (failedTests >= 2 && changedFiles.size && ci >= calls.length) {
+              const start = new Map([...originals].map(([f, text]) => [f, missing.has(f) ? null : text]));
+              if (restarts === 2) {
+                // The tests choose: the attempt with the fewest failures stays.
+                const count = best && Number.isFinite(best.failed) ? best.failed : null;
+                const now = failedCount(result.content);
+                const kept = best && best.failed < now ? await this.putBack(`Keep the best attempt (${count} failing)`, new Map([...start, ...best.files]), written, hooks, rt) : true;
+                if (signal.aborted) return { status: 'cancelled' };
+                const left = kept ? count : Number.isFinite(now) ? now : null;
+                return { status: 'incomplete', stuck: true, error: `The tests still fail after three different attempts, so the model stopped.${left === null ? '' : ` The files hold ${kept ? 'the best attempt' : 'the last attempt'}, with ${left} failing test${left === 1 ? '' : 's'}.`}` };
+              }
+              // Each attempt starts from the same files, so that a wrong change in one does not stay in the next.
+              await this.putBack(`Undo attempt ${restarts + 1} to try another way`, start, written, hooks, rt);
+              if (signal.aborted) return { status: 'cancelled' };
+              restarts++;
+              failedTests = 0;
+              fewest = Infinity;
+              failure = null;
+              repeats.clear();
+              const first = this.messages.indexOf(request);
+              if (first >= 0) this.messages.splice(first + 1);
+              this.remind(freshStart(this.cwd, originals, String(args.command), result.content));
+            }
+          }
+        }
+        if (this.config.smallModel && Math.max(0, ...repeats.values()) >= 3) {
+          wrapUp = { failedEdit: lastFailed };
+          this.remind(WRAP_UP);
         }
       }
-      hooks.onIterationLimit?.(maxIter);
-      return { status: 'limit', error: `Stopped after ${maxIter} model steps without a final answer (DEEPCODE_MAX_ITERATIONS).` };
     } finally {
       if (this.controller === controller) this.controller = null;
+      this.onProgress?.();
     }
   }
 }

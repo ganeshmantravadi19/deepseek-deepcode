@@ -1,6 +1,6 @@
 # deepcode
 
-A terminal coding agent powered by DeepSeek. It reads your code, edits files and runs commands, and asks before it writes a file or runs a shell command.
+A terminal coding agent powered by DeepSeek. It reads your code, edits files and runs commands, and asks before it writes a file or runs a shell command that could change something.
 
 ```bash
 npm install -g deepseek-deepcode             # needs Node 22.18 or newer
@@ -11,10 +11,10 @@ deepcode                                     # run it inside your project
 Get a key at [platform.deepseek.com](https://platform.deepseek.com/api_keys). There are no npm dependencies to install. [Website](https://ganeshmantravadi19.github.io/deepseek-deepcode/) · [Python SDK](#python-sdk--deepseek-deepcode-pypi-installable) · [Changelog](CHANGELOG.md)
 
 ```
-  ╭─ ◆ deepcode v1.1.0 ────────────────────────────────────────────────╮
+  ╭─ ◆ deepcode v1.2.0 ────────────────────────────────────────────────╮
   │ deepseek-flash · thinking on · DeepSeek                             │
   │ C:\Users\you\project                                                │
-  │ asks before writes & shell commands · /help commands · Ctrl+C …    │
+  │ asks before changes & commands · /help commands · Ctrl+C …         │
   │ ⬡ plugins: graphics (svg_chart, ascii_chart, skill chart-craft) …  │
   ╰─────────────────────────────────────────────────────────────────────╯
   deepseek-flash · thinking collapse · session 12.4k tok · ≈$0.0041 · 2 files changed
@@ -39,6 +39,8 @@ $env:DEEPSEEK_API_KEY = "sk-..."             # PowerShell   (bash: export DEEPSE
 cd C:\path\to\project
 deepcode                                     # interactive session
 deepcode "explain this repo"                 # interactive, first prompt sent immediately
+deepcode --continue                          # go on with the last conversation in this folder
+deepcode --resume                            # choose an earlier one (or: --resume <id>)
 deepcode -p "fix the tests"                  # one-shot: print the final reply, exit
 deepcode -p --json "fix the tests"           # one-shot with a JSON result (scripts / SDKs)
 type notes.txt | deepcode -p "summarise" -   # "-" adds standard input to the prompt
@@ -59,8 +61,8 @@ npm install -g .
 npm link                                     # or, for development: symlink the checkout (rebuild after edits)
 
 # Or from a packed tarball
-npm pack                                     # builds dist/ + runs checks (prepack), then makes deepseek-deepcode-1.1.0.tgz
-npm install -g .\deepseek-deepcode-1.1.0.tgz
+npm pack                                     # builds dist/ + runs checks (prepack), then makes deepseek-deepcode-1.2.0.tgz
+npm install -g .\deepseek-deepcode-1.2.0.tgz
 
 # Or let the helper script do it (checks → pack → global install → verify)
 .\install.ps1                                # Windows PowerShell
@@ -86,7 +88,9 @@ deepcode
 
 In PowerShell, write `$env:DEEPCODE_MODEL = "qwen2.5:3b"` and so on. No API key is needed, the model costs nothing and your DeepSeek key is not sent to it. Web tools and plugins still reach the internet when you use them.
 
-deepcode then uses small-model mode: a short prompt that lists your files, six basic tools (plus any toolset you name in `DEEPCODE_TOOLSETS`), no thinking (`DEEPCODE_THINKING=check` turns it on for the final check and after a failed command; in our tests that took about 2.5 times as long and solved no more tasks), and help when the model writes a tool call as text, stops at a plan, repeats an edit, breaks a JavaScript or JSON file or drops an export. For JavaScript and TypeScript, reading a file also shows the files it imports, and before the model finishes it must check its changes against your request, broken imports and related tests. Edits and commands still ask first. Small models make many mistakes, and may say that something is done when it is wrong: check each diff. For a large local model, set `DEEPCODE_SMALL_MODEL=0` to get the full prompt and all tools.
+deepcode then uses small-model mode: a short prompt that lists your files, eight basic tools (plus any toolset you name in `DEEPCODE_TOOLSETS`), no thinking (`DEEPCODE_THINKING=check` turns it on for the final check and after a failed command; in our tests that took about 2.5 times as long and solved no more tasks), and help when the model writes a tool call as text, stops at a plan, repeats an edit, breaks a JavaScript or JSON file or drops an export. For JavaScript and TypeScript, reading a file also shows the files it imports, and before the model finishes it must check its changes against your request, broken imports and related tests. Edits and commands still ask first. Small models make many mistakes, and may say that something is done when it is wrong: check each diff. For a large local model, set `DEEPCODE_SMALL_MODEL=0` to get the full prompt and all tools.
+
+**When it gets stuck.** If the tests keep failing, deepcode undoes the attempt, starts again from the same files, and after three attempts keeps the one with the fewest failing tests. It asks before it puts files back. If the model still gets no further and `DEEPSEEK_API_KEY` holds a real key, deepcode offers to hand the request over to DeepSeek. It asks every time, also with "always allow" on, because your request, the project instructions and the files the larger model reads then leave your computer and use your DeepSeek balance. One-shot runs (`-p`) never hand over. `DEEPCODE_HANDOVER=0` turns the offer off, `DEEPCODE_HANDOVER_MODEL` picks another DeepSeek model.
 
 **Speed.** A local model spends most of its time writing, and it writes far faster when all of it is on the graphics card. While it is loaded, `ollama ps` should say `100% GPU`. If it does not, make a copy with a shorter context and ask for every layer on the card:
 
@@ -105,21 +109,22 @@ Save that as `Modelfile`, run `ollama create qwen3-8b-6k -f Modelfile`, and set 
 - **Readable tool cards** — reads/lists/searches are quiet one-line breadcrumbs (`◦ read_file src/app.ts · 64 lines ✓`). `edit_file`/`write_file` show a line-numbered, colour-coded diff preview inside a box with `+add −del` counts. `run_command` (and `cloud_cli`/`kubectl_cli`) puts the exact command in a highlighted box; output streams below and is capped for display while the model receives the full capped transcript.
 - **Frictionless approvals** — writes, shell commands, diagram/plugin writes and A2A messages ask with single keys: `[y] apply/run · [n] reject · [a] always allow this tool this session · [e] edit/feedback` (feedback is sent back to the model so it can steer without restarting). Read-only tools run automatically.
 - **Input** — raw-mode multi-line editor: Enter sends, **Ctrl+J** / **Shift+Enter** inserts a newline, bracketed-paste keeps lines, Up/Down browses persistent history (`~/.deepcode/history.jsonl`), Tab completes slash commands, Ctrl+A/E/U/K/W edit like a shell, Ctrl+L clears, Esc rejects at an approval prompt. **Ctrl+C** clears the current line, cancels the running turn (the session survives), or — pressed twice on an empty line — exits; Ctrl+D also exits.
-- **Task memory** — the goal, a task checklist, your requests and the non-committed work are injected into every request by code, so the agent keeps track across long tool loops, compaction and restarts (see "Memory & DEEPCODE.md"). A reminder nudges the model to use `task_list` when it has not; the status line shows `tasks 2/4`; `/task` shows or edits the list.
-- **Slash commands** — `/help`, `/clear` (conversation, counters, edit log, task memory), `/diff` (every change made this session, net diff per file), `/thinking [collapse|keep|quiet]`, `/task [show|add <title>|start|done|block|pending|cancel <id>|goal <text>|clear]`, `/cost`, `/plugins [list|enable <n>|disable <n>|trust|reload]`, `/exit`.
+- **Task memory** — the goal, a task checklist, your requests and the non-committed work are put into the system prompt by code at the start of each request of yours, so the agent keeps track across long tool loops, compaction and restarts (see "Memory & DEEPCODE.md"). A reminder nudges the model to use `task_list` when it has not; the status line shows `tasks 2/4`; `/task` shows or edits the list.
+- **Resume** — conversations are saved after every step in `~/.deepcode/sessions` (the last 50 per folder), so a closed window loses nothing. `deepcode --continue` (`-c`) goes on with the last one of the folder, `deepcode --resume [id or words]` (`-r`) or `/resume` reopens an earlier one, and deepcode names the command when it ends. They hold what was said and read, including file contents and command output; only `sk-` keys are taken out. `DEEPCODE_NO_SESSIONS=1` switches saving off. One-shot runs are saved only when they go on with a saved conversation (`-p --continue`, `-p --resume <id>`; `session_id` in the JSON).
+- **Slash commands** — `/help`, `/init` (write or improve DEEPCODE.md), `/clear` (conversation, counters, edit log, task memory), `/diff` (every change made this session, net diff per file), `/thinking [collapse|keep|quiet]`, `/task [show|add <title>|start|done|block|pending|cancel <id>|goal <text>|clear]`, `/cost`, `/plugins [list|enable <n>|disable <n>|trust|reload]`, `/exit`.
 
 ## Tools
 
 deepcode is a coding agent first. A session starts with the core tools below plus any plugins you enable. The other built-in tools are grouped into toolsets that the model loads only when a task calls for them, so their definitions are not sent with an ordinary coding request. Preload a group with `DEEPCODE_TOOLSETS`, for example `core,plugins,web`.
 
-Read-only/local tools run automatically; the confirm tools are `edit_file`, `write_file`, `run_command`, `cloud_cli`, `kubectl_cli`, `drawio_create`, `mermaid_create`, `document_write`, `document_edit`, `a2a_send_message` (plus plugin tools unless they opt out).
+Read-only/local tools run automatically; the confirm tools are `edit_file`, `write_file`, `move_code`, `rename_code`, `run_command`, `run_background`, `cloud_cli`, `kubectl_cli`, `drawio_create`, `mermaid_create`, `document_write`, `document_edit`, `a2a_send_message` (plus plugin tools unless they opt out).
 
 **Core, always on**
 
 | Area | Tools |
 |---|---|
-| Coding | `read_file`, `list_dir`, `search_files`, `edit_file` (exact unique string replace, keeps line endings and the byte order mark; refuses files that are not UTF-8), `write_file` — these file tools are confined to the working directory. `run_command` (streams output, timeout, kill tree on cancel) starts there but is not confined: an approved command runs with your permissions |
-| Task memory | `task_list` — persistent goal + checklist + request log in `.deepcode/tasks.json` (`show`, `set_goal`, `add`, `update`, `remove`, `clear`); injected into every request with a Non-committed work section (tasks in progress/pending/blocked, git status, files changed by deepcode). The section is omitted when the code is fresh (nothing pending, clean tree, no edits) |
+| Coding | `read_file`, `list_dir`, `search_files`, `edit_file` (exact unique string replace, keeps line endings and the byte order mark; refuses files that are not UTF-8), `write_file`, `move_code` and `rename_code` (move or rename a top-level function, class, constant or type of a JavaScript or TypeScript module and correct every import; they refuse what they cannot place with certainty, such as CommonJS, JSX or a local variable of the same name) — these file tools are confined to the working directory. `run_command` (streams output, timeout, kill tree on cancel) starts there but is not confined: an approved command runs with your permissions. `run_background` starts a long command that runs on, also after deepcode closes; `background_status` and `/jobs` show it |
+| Task memory | `task_list` — persistent goal + checklist + request log in `.deepcode/tasks.json` (`show`, `set_goal`, `add`, `update`, `remove`, `clear`); put into the system prompt with a Non-committed work section (tasks in progress/pending/blocked, git status, files changed by deepcode). The section is omitted when the code is fresh (nothing pending, clean tree, no edits) |
 | Plugins | `plugin_skill` (read plugin skills on demand) + tools from enabled plugins |
 
 **Common extras, loaded on demand**
@@ -211,7 +216,7 @@ Rules and behaviour:
 
 **Why:** DeepSeek flash (like most fast models) forgets the plan across long tool loops and loses earlier requests when the chat grows. deepcode does not rely on the model to remember — code keeps the memory and injects it every request.
 
-- **Task memory (`task_list` → `.deepcode/tasks.json`)** — the agent records the goal (the first user message is auto-captured), remembers every user request, and tracks tasks (`pending` / `in_progress` / `done` / `blocked` / `cancelled`, with notes). The whole state is rendered by code into a **Task memory** block in the system prompt on every request, so it is always the latest disk state — even after a restart, and even after compaction.
+- **Task memory (`task_list` → `.deepcode/tasks.json`)** — the agent records the goal (the first user message is auto-captured), remembers every user request, and tracks tasks (`pending` / `in_progress` / `done` / `blocked` / `cancelled`, with notes). The whole state is rendered by code into a **Task memory** block in the system prompt at the start of each request of yours and after compaction, so it survives both restarts and compaction. In between it stays the same, because DeepSeek bills unchanged text at a much lower price; the model sees changes in the `task_list` results.
 - **Non-committed work** — the same block lists what is still outstanding: tasks in progress / pending / blocked, the git working-tree status (branch + uncommitted changes, cached 3 s, only when the directory is a git repo) and the files deepcode changed this session. When the code is fresh — everything done, clean tree, no edits — the section is omitted entirely so the prompt stays lean.
 - **Reminders** — if a turn goes past its first tool round without touching `task_list`, a deterministic reminder is appended to the memory block (record the steps; mark what is in progress). A successful `task_list` call clears it for that turn.
 - **Automatic context compaction** — when the last response's prompt-token count exceeds `DEEPCODE_CONTEXT_TOKENS` (default 64000, `DEEPCODE_CONTEXT_TOKENS` to change), older complete user turns are dropped from the chat (the UI prints `↻ context compacted: dropped N older messages…`); inside a single long turn, the oldest large tool outputs beyond the last four are trimmed. The goal, task list, request log, non-committed work and changed files stay in the memory block, so compacting never loses the task.
@@ -294,6 +299,7 @@ Coverage: ANSI width/wrapping, diff correctness, Markdown rendering, task memory
 ## Safety notes
 
 - File tools are confined to the working directory: no `../`, no absolute paths outside it, and no links that lead out of it. `cloud_cli`, `kubectl_cli` and `run_command` use the user's own CLI credentials; `cloud_cli`/`kubectl_cli` use an argument array with no shell, and every such call is shown and must be approved.
+- Commands that only show something inside the project (`dir`, `type`, `ls`, `cat`, `grep`, `git status`, `git log`, `git diff` and a few more, with known options) run without asking, also in one-shot runs. Paths outside the project, redirections, variables, programs that the project brings and repositories whose settings start programs always ask. `DEEPCODE_ASK_ALWAYS=1` asks every time.
 - `run_command` runs through the platform shell (`cmd.exe` on Windows; override with `DEEPCODE_SHELL`) and kills the process tree on timeout or cancel.
 - Secret findings in `security_scan`/`code_review` are redacted before they reach the model; `a2a_send_message` gets its token from `A2A_API_KEY` unless an explicit authorization header is supplied.
 - deepcode is not a sandbox. A command or plugin you approve runs with your rights and can reach everything you can.

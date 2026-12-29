@@ -2,6 +2,7 @@
  * Shared tool contracts: definitions, runtime context, previews and results.
  */
 import type { DiffSummary } from '../diff.ts';
+import type { Jobs } from '../jobs.ts';
 import type { TaskStore } from '../tasks.ts';
 
 export interface ToolRuntime {
@@ -11,6 +12,8 @@ export interface ToolRuntime {
   onFileEdited?: (absPath: string, before: string | null, after: string) => void;
   /** Persistent task memory (shared with the agent so task_list updates are seen immediately). */
   tasks?: TaskStore;
+  /** Commands running in the background in this session. */
+  jobs?: Jobs;
   /** Toolset activation hooks (provided by the agent) for the load_tools tool. */
   toolsetControl?: {
     active: () => string[];
@@ -24,6 +27,8 @@ export interface ToolPreview {
   title: string;
   path?: string;
   summary?: DiffSummary;
+  /** A change of several files: one diff for each. */
+  files?: ToolPreview[];
   /** Rows omitted from summary.rows for display (the model still sees exact content on execute). */
   truncated?: number;
   isNewFile?: boolean;

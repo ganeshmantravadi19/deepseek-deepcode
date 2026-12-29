@@ -5,7 +5,7 @@
  * context compaction, or when a session is resumed. deepcode therefore keeps
  * the goal, the task list, the user's requests and the edited files in
  * `.deepcode/tasks.json`, and injects a compact, code-rendered "Task memory"
- * block into EVERY model request (system prompt). The model updates the list
+ * block into every model request (system prompt). The model updates the list
  * through the `task_list` tool; the block is rebuilt from disk each time, so
  * it cannot drift or be forgotten.
  */
@@ -47,7 +47,10 @@ export interface TaskCounts {
 const MAX_GOAL = 400;
 const MAX_TITLE = 200;
 const MAX_NOTE = 300;
-const MAX_REQUEST = 300;
+const MAX_REQUEST = 4000;
+/** The newest requests are shown in full: "continue" often stands for the one before it. */
+const FULL_REQUESTS = 3;
+const SHOWN_DONE = 5;
 const MAX_REQUESTS = 30;
 
 export function taskCounts(state: TaskState): TaskCounts {
@@ -65,6 +68,9 @@ export function taskCounts(state: TaskState): TaskCounts {
 function emptyState(): TaskState {
   return { goal: '', goalUpdatedAt: '', tasks: [], requests: [], nextId: 1 };
 }
+
+/** Keys that a user pastes along with a request do not belong in a project file. */
+export const withoutKeys = (s: string): string => s.replace(/\bsk-[A-Za-z0-9_-]{16,}/g, 'sk-…');
 
 function clip(s: string, max: number): string {
   const t = s.replace(/\s+/g, ' ').trim();
@@ -99,6 +105,10 @@ export interface MemoryBlockOptions {
   editedFiles?: string[];
   /** Optional deterministic reminder appended at the end of the block. */
   nudge?: string;
+  /** When this conversation was reopened. */
+  resumed?: string;
+  /** Commands started in the background, one line each. */
+  jobs?: string[];
   /** Git working-tree status (uncommitted changes), when cwd is a git repo. */
   git?: GitStatusSummary | null;
 }
@@ -108,23 +118,27 @@ export interface MemoryBlockOptions {
  * Deterministic; built purely from state so it never drifts.
  */
 export function renderMemoryBlock(state: TaskState, opts: MemoryBlockOptions = {}): string {
-  const hasContent = state.goal || state.tasks.length || state.requests.length || (opts.editedFiles && opts.editedFiles.length) || opts.compactedMessages;
+  const hasContent = state.goal || state.tasks.length || state.requests.length || (opts.editedFiles && opts.editedFiles.length) || opts.jobs?.length || opts.compactedMessages;
   if (!hasContent) return '';
-  const lines: string[] = ['## Task memory (persisted by deepcode in .deepcode/tasks.json; rebuilt from disk on every request — trust it over your recollection)'];
+  const lines: string[] = ['## Task memory (persisted by deepcode in .deepcode/tasks.json; as it was when this request of the user began or the chat was last shortened. Trust it over your recollection; only task_list results further down are newer)'];
   lines.push(`Goal: ${state.goal ? clip(state.goal, MAX_GOAL) : '(no goal recorded yet — call task_list set_goal with the user\'s request)'}`);
   if (state.requests.length) {
     const recent = state.requests.slice(-12);
     const omitted = state.requests.length - recent.length;
     lines.push('User requests so far (oldest → newest):');
     if (omitted > 0) lines.push(`  … ${omitted} older request(s) omitted`);
-    recent.forEach((r, i) => lines.push(`  ${omitted + i + 1}. ${clip(r, 180)}`));
+    recent.forEach((r, i) => lines.push(`  ${omitted + i + 1}. ${clip(r, i >= recent.length - FULL_REQUESTS ? MAX_REQUEST : 180)}`));
   }
   if (state.tasks.length) {
     const c = taskCounts(state);
     lines.push(`Tasks (${c.done}/${c.total} done${c.inProgress ? `, ${c.inProgress} in progress` : ''}${c.blocked ? `, ${c.blocked} blocked` : ''}):`);
-    const shown = state.tasks.slice(0, 40);
-    for (const l of checklistLines({ ...state, tasks: shown })) lines.push('  ' + l);
-    if (state.tasks.length > shown.length) lines.push(`  … ${state.tasks.length - shown.length} more task(s)`);
+    // Every open task, and of the finished ones only the last few.
+    const finished = state.tasks.filter((t) => t.status === 'done' || t.status === 'cancelled');
+    const old = new Set(finished.slice(0, -SHOWN_DONE));
+    if (old.size) lines.push(`  … ${old.size} earlier task${old.size === 1 ? ' is' : 's are'} done or cancelled (task_list show lists them)`);
+    const shown = state.tasks.filter((t) => !old.has(t));
+    for (const l of checklistLines({ ...state, tasks: shown.slice(0, 40) })) lines.push('  ' + l);
+    if (shown.length > 40) lines.push(`  … ${shown.length - 40} more task(s)`);
     const nxt = nextTask(state);
     if (nxt) lines.push(`Next: ${nxt.id} ${nxt.title}`);
   } else {
@@ -152,6 +166,8 @@ export function renderMemoryBlock(state: TaskState, opts: MemoryBlockOptions = {
     if (edited.length) lines.push(`  Files changed by deepcode this session: ${edited.slice(0, 25).join(', ')}${edited.length > 25 ? `, … +${edited.length - 25}` : ''}`);
   }
   if (opts.compactedMessages) lines.push(`Note: ${opts.compactedMessages} older chat message(s) were dropped to stay within the context limit; the goal, tasks, non-committed work, user requests and changed files above are kept.`);
+  if (opts.jobs?.length) lines.push('', 'Background commands of this session:', ...opts.jobs.map((j) => `  ${j}`));
+  if (opts.resumed) lines.push(`Note: this conversation was reopened on ${opts.resumed}. Files may have changed since then, so read them again before you change them.`);
   if (opts.nudge) lines.push(opts.nudge);
   return lines.join('\n');
 }
@@ -309,7 +325,7 @@ export class TaskStore {
   }
 
   setGoal(goal: string): string {
-    const g = clip(goal, MAX_GOAL);
+    const g = clip(withoutKeys(goal), MAX_GOAL);
     this.change((s) => {
       s.goal = g;
       s.goalUpdatedAt = this.now();
@@ -319,7 +335,7 @@ export class TaskStore {
 
   /** Remember a user message (truncated); keeps the most recent MAX_REQUESTS. */
   recordRequest(text: string): void {
-    const r = clip(text, MAX_REQUEST);
+    const r = clip(withoutKeys(text), MAX_REQUEST);
     if (!r) return;
     this.change((s) => {
       s.requests.push(r);
@@ -330,9 +346,9 @@ export class TaskStore {
   /** A request that stands on its own: it becomes the goal, and finished work of earlier runs is dropped. Unfinished tasks stay. */
   startRequest(text: string): void {
     this.change((s) => {
-      s.goal = clip(text, MAX_GOAL);
+      s.goal = clip(withoutKeys(text), MAX_GOAL);
       s.goalUpdatedAt = this.now();
-      s.requests = [clip(text, MAX_REQUEST)];
+      s.requests = [clip(withoutKeys(text), MAX_REQUEST)];
       s.tasks = s.tasks.filter((t) => t.status !== 'done' && t.status !== 'cancelled');
     });
   }

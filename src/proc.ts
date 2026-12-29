@@ -47,6 +47,7 @@ const SECRET_ENV = ['DEEPSEEK_API_KEY', 'A2A_API_KEY'];
 export function childEnv(): NodeJS.ProcessEnv {
   if (process.env.DEEPCODE_PASS_KEYS === '1') return process.env;
   const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT; // with it, node --test passes without running anything
   for (const key of Object.keys(env)) if (SECRET_ENV.includes(key.toUpperCase())) delete env[key];
   return env;
 }

@@ -22,11 +22,15 @@ Usage:
   deepcode -p "prompt"         one-shot: run one prompt, print the reply, exit
   echo "prompt" | deepcode     one-shot from piped stdin
   deepcode -p "summarise" - < notes.txt   "-" adds stdin to the prompt
+  deepcode --continue          go on with the last conversation in this folder
+  deepcode --resume            choose an earlier conversation of this folder
   deepcode -p --json "prompt"  one-shot with a JSON result (for scripts and SDKs)
   deepcode plugins <cmd>       list | install <name|file> [--project] | remove <name> [--project] | enable <name> |
                                disable <name> | trust | untrust   (trust: load the plugins this project brings)
 
 Options:
+  -c, --continue         go on with the last conversation in this folder
+  -r, --resume [id]      reopen a conversation by its id or words of its title; without one, choose from a list
   -p, --print            non-interactive single turn
       --json             with --print: emit one JSON object (status, text, tools, edits, usage, cost_usd)
   -y, --auto-approve     skip approval prompts for writes/shell commands (dangerous; for scripts/tests)
@@ -60,6 +64,8 @@ Environment:
   DEEPCODE_NO_PLUGINS       "1" behaves like --no-plugins
   DEEPCODE_PRICE_INPUT / DEEPCODE_PRICE_CACHE_INPUT / DEEPCODE_PRICE_OUTPUT
                             USD per 1M tokens for the cost estimate
+  DEEPCODE_ASK_ALWAYS       "1": ask before every command, also those that only look, such as dir or git status
+  DEEPCODE_NO_SESSIONS      "1": do not save conversations (they are kept in ~/.deepcode/sessions, the last 50 per folder)
   A2A_API_KEY               optional bearer token used by a2a_send_message
 `;
 
@@ -72,6 +78,8 @@ interface CliArgs {
   noColor: boolean;
   noPlugins: boolean;
   stdin: boolean;
+  continueLast: boolean;
+  resume?: string;
   cwd?: string;
   model?: string;
   prompt?: string;
@@ -84,7 +92,7 @@ function usageError(message: string, json: boolean): never {
 }
 
 function parseArgs(argv: string[]): CliArgs {
-  const out: CliArgs = { help: false, version: false, print: false, json: false, autoApprove: false, noColor: false, noPlugins: false, stdin: false };
+  const out: CliArgs = { help: false, version: false, print: false, json: false, autoApprove: false, noColor: false, noPlugins: false, stdin: false, continueLast: false };
   const positional: string[] = [];
   const valueOf = (option: string, value: string | undefined): string => {
     if (value === undefined || value === '' || (value.startsWith('-') && value !== '-')) usageError(`${option} needs a value`, argv.includes('--json'));
@@ -98,6 +106,9 @@ function parseArgs(argv: string[]): CliArgs {
     }
     if (a === '-h' || a === '--help') out.help = true;
     else if (a === '-v' || a === '--version') out.version = true;
+    else if (a === '-c' || a === '--continue') out.continueLast = true;
+    else if (a === '-r' || a === '--resume') out.resume = argv[i + 1] !== undefined && !argv[i + 1].startsWith('-') ? argv[++i] : '';
+    else if (a.startsWith('--resume=')) out.resume = valueOf('--resume', a.slice('--resume='.length));
     else if (a === '-p' || a === '--print') out.print = true;
     else if (a === '--json') out.json = true;
     else if (a === '--auto-approve' || a === '--yes' || a === '-y') out.autoApprove = true;
@@ -111,6 +122,7 @@ function parseArgs(argv: string[]): CliArgs {
     else if (a.startsWith('-')) usageError(`unknown option ${a}`, argv.includes('--json'));
     else positional.push(a);
   }
+  if (out.continueLast && out.resume !== undefined) usageError('use either --continue or --resume', argv.includes('--json'));
   if (positional.length) out.prompt = positional.join(' ');
   return out;
 }
@@ -293,12 +305,17 @@ async function main(): Promise<void> {
       process.exitCode = 2;
       return;
     }
-    const app = new App({ config, cwd, initialPrompt: prompt, headless: true, json: args.json, warnings, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors });
+    const app = new App({ config, cwd, initialPrompt: prompt, headless: true, json: args.json, warnings, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors, continueLast: args.continueLast, resume: args.resume });
+    try {
+      app.checkResume();
+    } catch (e) {
+      usageError((e as Error).message, args.json);
+    }
     await app.run();
     return;
   }
 
-  const app = new App({ config, cwd, initialPrompt: prompt, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors });
+  const app = new App({ config, cwd, initialPrompt: prompt, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors, continueLast: args.continueLast, resume: args.resume });
   await app.run();
 }
 

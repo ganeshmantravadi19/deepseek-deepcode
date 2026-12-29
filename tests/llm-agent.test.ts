@@ -289,7 +289,7 @@ test('agent: cancel aborts the running turn', async () => {
   assert.deepEqual(agent.messages.map((m) => m.role), ['user']);
 });
 
-test('agent: iteration limit stops the loop and keeps history valid', async () => {
+test('agent: at the step limit it asks for more steps, and otherwise ends with a status report', async () => {
   const loopResponse = () => sse([{ choices: [{ delta: { tool_calls: [{ index: 0, id: `c${Math.random().toString(36).slice(2)}`, function: { name: 'list_dir', arguments: '{"path":"."}' } }] }, finish_reason: 'tool_calls' }] }]);
   const { fetchImpl, calls } = scriptedFetch([loopResponse, loopResponse, loopResponse]);
   const agent = new Agent({ config: cfg({ DEEPCODE_MAX_ITERATIONS: '2' }), cwd: process.cwd(), fetchImpl });
@@ -297,8 +297,17 @@ test('agent: iteration limit stops the loop and keeps history valid', async () =
   const out = await agent.runTurn('loop', { onIterationLimit: () => limitHit++ });
   assert.equal(out.status, 'limit');
   assert.equal(limitHit, 1);
-  assert.equal(calls.length, 2);
-  assert.deepEqual(agent.messages.map((m) => m.role), ['user', 'assistant', 'tool', 'assistant', 'tool']);
+  // The last request asks where things stand; a tool call in the reply is not run.
+  assert.equal(calls.length, 3);
+  assert.deepEqual(agent.messages.map((m) => m.role), ['user', 'assistant', 'tool', 'assistant', 'tool', 'user', 'assistant']);
+  assert.equal(agent.messages.at(-1)!.tool_calls, undefined);
+
+  const report = () => sse([{ choices: [{ delta: { content: 'Half is done.' }, finish_reason: 'stop' }] }]);
+  const asked: number[] = [];
+  const second = scriptedFetch([loopResponse, loopResponse, loopResponse, loopResponse, report]);
+  const b = new Agent({ config: cfg({ DEEPCODE_MAX_ITERATIONS: '2' }), cwd: process.cwd(), fetchImpl: second.fetchImpl });
+  const end = await b.runTurn('loop', { moreSteps: async (used) => (asked.push(used), asked.length === 1) });
+  assert.deepEqual([asked, end.status, b.messages.at(-1)!.content, second.calls.length], [[2, 4], 'limit', 'Half is done.', 5]);
 });
 
 test('agent: invalid tool arguments and unknown tools become error tool results', async () => {

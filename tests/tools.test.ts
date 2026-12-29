@@ -349,5 +349,5 @@ test('registry: every tool has valid schema shape and unique names', () => {
     assert.equal(typeof t.execute, 'function');
   }
   assert.ok(TOOLS.length >= 50);
-  assert.ok(TOOLS.filter((t) => t.confirm).every((t) => ['edit_file', 'write_file', 'run_command', 'cloud_cli', 'kubectl_cli', 'drawio_create', 'mermaid_create', 'document_write', 'document_edit', 'a2a_send_message'].includes(t.name)));
+  assert.ok(TOOLS.filter((t) => t.confirm).every((t) => ['edit_file', 'write_file', 'move_code', 'rename_code', 'run_command', 'run_background', 'cloud_cli', 'kubectl_cli', 'drawio_create', 'mermaid_create', 'document_write', 'document_edit', 'a2a_send_message'].includes(t.name)));
 });
