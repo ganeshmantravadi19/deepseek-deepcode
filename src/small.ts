@@ -108,8 +108,9 @@ export function editWarnings(cwd: string, file: string, before: string): string 
 export function editHint(file: string, args: Record<string, unknown>): string {
   const text = readOrEmpty(file).replace(/\r\n/g, '\n');
   if (!text) return '';
+  if (args.old_string === args.new_string) return `\nYour old and new text are the same, so nothing changed. If something is still wrong, the code needs a different solution: write it with write_file and the complete new content.\n\nThe file is now:\n${text.slice(0, 4000)}`;
   const wanted = String(args.new_string ?? '').replace(/\r\n/g, '\n').trim();
-  if (wanted && text.includes(wanted)) return '\nThe file already contains your new text, so this change may be done. Do not repeat it: go on with the next part of the task, or finish.';
+  if (wanted && text.includes(wanted)) return '\nThe file already contains your new text, so do not repeat this change. If a test still fails, the code needs a different solution. Otherwise go on with the next part of the task.';
   return `\nDo not repeat this call. Copy old_string from the file below, or use write_file with the complete new content.\n\nThe file is now:\n${text.slice(0, 4000)}`;
 }
 
@@ -179,3 +180,104 @@ export function stoppedAtPlan(content: string): boolean {
 }
 
 export const DO_IT_NOW = 'You have not finished: the reply above describes work but no tool did it. Call the next tool now. If everything is already done, or no tool is needed, give the final answer.';
+
+const CODE = /\.[mc]?[jt]sx?$/i;
+const TEST = /(^|[/.\-_])(test|spec)\.[mc]?[jt]sx?$/i;
+const slash = (p: string): string => p.split(path.sep).join('/');
+
+/** The project file that a relative import means, or null. Links that lead out of the project do not count. */
+function resolveImport(cwd: string, from: string, spec: string): string | null {
+  const base = path.resolve(cwd, path.dirname(from), spec);
+  const plain = base.replace(/\.[mc]?jsx?$/i, '');
+  for (const f of [base, ...['.ts', '.tsx', '.mts', '.js', '.mjs', '.jsx', '/index.ts', '/index.js'].map((e) => plain + e)]) {
+    try {
+      if (!CODE.test(f) || !fs.statSync(f).isFile()) continue;
+      const rel = path.relative(fs.realpathSync(cwd), fs.realpathSync(f));
+      return rel.startsWith('..') || path.isAbsolute(rel) ? null : slash(rel);
+    } catch {
+      // not this one
+    }
+  }
+  return null;
+}
+
+/** The relative imports of a file: the names it takes and the file they come from (null when there is none). */
+function importsOf(cwd: string, rel: string): Array<{ spec: string; names: string[]; file: string | null }> {
+  const text = readOrEmpty(path.join(cwd, rel)).replace(/^\s*\/\/.*$/gm, '');
+  return [...text.matchAll(/(?:\b(?:import|export)\s+(type\s+)?([\w$*{][^'"`;]*?)\s*from\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.[^'"]+)['"]/g)].map((m) => {
+    const braces = m[1] ? null : /\{([^}]*)\}/.exec(m[2] ?? '');
+    const names = (braces?.[1] ?? '').split(',').map((s) => s.trim()).filter((s) => s && !s.startsWith('type ')).map((s) => s.split(/\s+as\s+/)[0]);
+    return { spec: m[3], names, file: resolveImport(cwd, rel, m[3]) };
+  });
+}
+
+function usersOf(cwd: string, rel: string): string[] {
+  return projectFiles(cwd, 1000).files.filter((f) => f !== rel && CODE.test(f) && importsOf(cwd, f).some((i) => i.file === rel));
+}
+
+/** The files that this one imports, directly or through others, and the names of the files that use it. `seen` files are left out. */
+export function connectedFiles(cwd: string, abs: string, seen: Set<string>): string {
+  const rel = slash(path.relative(cwd, abs));
+  if (!CODE.test(rel) || rel.startsWith('..')) return '';
+  seen.add(rel);
+  const out: string[] = [];
+  const queue = [rel];
+  while (queue.length && out.length < 4) {
+    for (const { file } of importsOf(cwd, queue.shift()!)) {
+      if (!file || seen.has(file) || out.length >= 4) continue;
+      seen.add(file);
+      queue.push(file);
+      const text = readOrEmpty(path.join(cwd, file));
+      out.push(`It uses ${file}:\n${text.slice(0, 1500)}${text.length > 1500 ? '\n(cut; use read_file for the rest)' : ''}`);
+    }
+  }
+  const users = usersOf(cwd, rel).slice(0, 10);
+  return (out.length ? `\n\n${out.join('\n\n')}` : '') + (users.length ? `\n\n${rel} is used by: ${users.join(', ')}` : '');
+}
+
+/** Imports of names or files that do not exist. Says nothing where the exports cannot be read with certainty. */
+function brokenImports(cwd: string, files: string[]): string[] {
+  const out: string[] = [];
+  for (const f of files) {
+    for (const { spec, names, file } of importsOf(cwd, f)) {
+      if (!file) {
+        if (CODE.test(spec)) out.push(`${f} imports from ${spec}, but there is no such file.`);
+        continue;
+      }
+      const text = readOrEmpty(path.join(cwd, file));
+      if (/^\s*export\s*\*|^\s*export\s+(const|let|var)\s*[{[]|\bmodule\.exports|\bexports\./m.test(text)) continue;
+      const has = new Set(exportsOf(text));
+      for (const n of names) {
+        const word = n.replace(/\$/g, '\\$');
+        if (!has.has(n) && !new RegExp(`^\\s*export\\s+(default\\b|[^\\n]*\\b${word}\\b)`, 'm').test(text)) out.push(`${f} imports ${n} from ${file}, but ${file} does not export it.`);
+      }
+    }
+  }
+  return out;
+}
+
+/** Shown once the model says that it is done: what is broken, the files as they are now, and the request again. */
+export function finalCheck(cwd: string, changed: string[], request: string): string {
+  const code = changed.filter((f) => CODE.test(f));
+  const users = [...new Set(code.flatMap((f) => usersOf(cwd, f)))].filter((f) => !changed.includes(f));
+  const used = [...new Set(code.flatMap((f) => importsOf(cwd, f).map((i) => i.file ?? '')))].filter((f) => f && !changed.includes(f) && !users.includes(f));
+  const broken = brokenImports(cwd, [...code, ...users]);
+  const tests = [...changed, ...users].filter((f) => TEST.test(f) && /\.m?js$/i.test(f) && /node:test/.test(readOrEmpty(path.join(cwd, f))));
+  let room = 6000;
+  const show = (f: string, note: string): string => {
+    const text = readOrEmpty(path.join(cwd, f)).slice(0, Math.max(0, Math.min(room, 2500)));
+    room -= text.length;
+    return text ? `--- ${f} (${note})\n${text}` : '';
+  };
+  return [
+    'Check your work before you finish. This was the request:',
+    request.slice(0, 2000),
+    'The files as they are now:',
+    ...changed.map((f) => show(f, 'changed')),
+    ...users.map((f) => show(f, 'not changed, uses a changed file')),
+    ...used.map((f) => show(f, 'not changed')),
+    broken.length ? `BROKEN, must be fixed:\n${broken.map((b) => `- ${b}`).join('\n')}` : '',
+    tests.length ? `Run the tests now with run_command: node --test ${tests.join(' ')}\nIf one fails, fix the code and run them again.` : '',
+    'Compare every part of the request with the files, one by one, and work out one example. Files that are not changed may need a change too. If anything is missing or wrong, call a tool now to fix it. If all is right, finish with one or two sentences.',
+  ].filter(Boolean).join('\n\n');
+}

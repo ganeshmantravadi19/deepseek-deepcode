@@ -31,6 +31,8 @@ export interface Config {
   local?: boolean;
   /** Short prompt and few tools, for models of a few billion parameters (see small.ts). */
   smallModel?: boolean;
+  /** Small-model mode: think only when checking finished work and after a failed command. */
+  thinkOnCheck?: boolean;
   prices: Prices;
   historyFile: string;
   /** A request that receives no data for this long is treated as lost. */
@@ -80,6 +82,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     apiUrl,
     local,
     smallModel,
+    thinkOnCheck: smallModel && local && !env.DEEPCODE_THINKING?.trim(),
     model: env.DEEPCODE_MODEL?.trim() || 'deepseek-flash',
     // Thinking makes a small local model many times slower, so there it is off unless asked for.
     thinking: (env.DEEPCODE_THINKING?.trim() || (smallModel ? 'disabled' : 'enabled')) === 'disabled' ? 'disabled' : 'enabled',

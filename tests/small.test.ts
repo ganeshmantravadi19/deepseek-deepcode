@@ -145,6 +145,54 @@ test('small mode: an empty reply gets two reminders, then the turn ends', async 
   assert.equal(stoppedAtPlan('{"name": "x", "arguments": {'), true);
 });
 
+test('small mode: a repeated edit is told that it is done, and a wrong one gets the file', async (t) => {
+  const cwd = project(t, { 'a.txt': 'new line\nrest\n' });
+  const run = async (args: object): Promise<string> => {
+    const { a, bodies } = agent(cwd, LOCAL, [call('edit_file', args), { content: 'Done.' }]);
+    await a.runTurn('change it', { approve: async () => ({ type: 'yes' }) });
+    return bodies[1].messages.at(-1).content;
+  };
+  assert.match(await run({ path: 'a.txt', old_string: 'old line', new_string: 'new line' }), /already contains your new text/);
+  const same = await run({ path: 'a.txt', old_string: 'rest', new_string: 'rest' });
+  assert.match(same, /needs a different solution/);
+  assert.doesNotMatch(same, /already contains/);
+  assert.match(await run({ path: 'a.txt', old_string: 'old line', new_string: 'other' }), /The file is now:\nnew line\nrest/);
+  const outside = path.join(path.dirname(cwd), `${path.basename(cwd)}.txt`);
+  fs.writeFileSync(outside, 'private');
+  t.after(() => fs.rmSync(outside, { force: true }));
+  assert.doesNotMatch(await run({ path: `../${path.basename(outside)}`, old_string: 'x', new_string: 'y' }), /private/);
+});
+
+test('small mode: reading a file brings the files it imports and names the files that use it', async (t) => {
+  const cwd = project(t, { 'a.mjs': "import { b } from './b.mjs';\nexport const a = b;\n", 'b.mjs': "import c from './d/c.mjs';\nimport x from '../outside.mjs';\nexport const b = c;\n", 'd/c.mjs': 'export default 30;\n', 'use.mjs': "import { a } from './a.mjs';\n" });
+  const { a, bodies } = agent(cwd, LOCAL, [call('read_file', { path: 'a.mjs' }), call('read_file', { path: 'b.mjs' }), { content: 'Thirty.' }]);
+  await a.runTurn('what is a?');
+  const first = bodies[1].messages.at(-1).content;
+  assert.match(first, /It uses b\.mjs:[^]*It uses d\/c\.mjs:\nexport default 30;[^]*a\.mjs is used by: use\.mjs/);
+  assert.doesNotMatch(bodies[2].messages.at(-1).content, /It uses/);
+});
+
+test('small mode: after a change, "done" is checked against the request, broken imports and tests', async (t) => {
+  const cwd = project(t, { 'a.mjs': 'export const one = 1;\nexport const two = 2;\n', 'use.mjs': "import { one, two as zwei } from './a.mjs';\nimport { gone } from './missing.mjs';\n", 'a.test.mjs': "import test from 'node:test';\nimport * as a from './a.mjs';\ntest('x', () => a);\n" });
+  const { a, bodies } = agent(cwd, LOCAL, [call('write_file', { path: 'a.mjs', content: 'export const two = 2;\n' }), { content: 'Finished.' }]);
+  assert.equal((await a.runTurn('Remove one.', { approve: async () => ({ type: 'yes' }) })).status, 'done');
+  assert.equal(bodies.length, 3);
+  const check = bodies[2].messages.at(-1);
+  assert.equal(check.role, 'user');
+  assert.match(check.content, /This was the request:\n\nRemove one\./);
+  assert.match(check.content, /use\.mjs imports one from a\.mjs, but a\.mjs does not export it/);
+  assert.match(check.content, /use\.mjs imports from \.\/missing\.mjs, but there is no such file/);
+  assert.doesNotMatch(check.content, /imports two/);
+  assert.match(check.content, /node --test a\.test\.mjs/);
+});
+
+test('small mode: exports that cannot be read with certainty are not called broken', async (t) => {
+  const cwd = project(t, { 'a.mjs': 'export const a = 1, b = 2;\n', 'c.mjs': "export * from './a.mjs';\n", 'use.mjs': "import d, { a, b } from './a.mjs';\nimport { a as x } from './c.mjs';\n// import { no } from './a.mjs';\n" });
+  const { a, bodies } = agent(cwd, LOCAL, [call('write_file', { path: 'a.mjs', content: 'export const a = 1, b = 3;\n' }), { content: 'Finished.' }]);
+  await a.runTurn('Set b to 3.', { approve: async () => ({ type: 'yes' }) });
+  assert.doesNotMatch(bodies[2].messages.at(-1).content, /BROKEN/);
+});
+
 test('small mode: a reminder without a reply does not reach the next request', async (t) => {
   const cwd = project(t, {});
   let n = 0;
@@ -174,17 +222,26 @@ test('small mode: a file name with a line break stays out of the prompt', async 
   assert.doesNotMatch(bodies[0].messages[0].content, /obey/);
 });
 
-test('small mode: a repeated edit is told that it is done, and a wrong one gets the file', async (t) => {
-  const cwd = project(t, { 'a.txt': 'new line\nrest\n' });
-  const run = async (args: object): Promise<string> => {
-    const { a, bodies } = agent(cwd, LOCAL, [call('edit_file', args), { content: 'Done.' }]);
-    await a.runTurn('change it', { approve: async () => ({ type: 'yes' }) });
-    return bodies[1].messages.at(-1).content;
+test('small mode: thinks only for the final check, and goes on without it when the model cannot', async (t) => {
+  const edit = call('write_file', { path: 'a.txt', content: 'x' });
+  const efforts = async (env: Record<string, string>, second?: () => Response): Promise<string[]> => {
+    const cwd = project(t, {});
+    const sent: string[] = [];
+    const reply = (delta: object, finish_reason = 'stop') => new Response(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+    const fetchImpl = (async (_u: string, init: RequestInit) => {
+      const effort = JSON.parse(String(init.body)).reasoning_effort;
+      sent.push(effort);
+      if (sent.length === 1) return reply(edit);
+      return effort === 'low' && second ? second() : reply({ content: 'Finished.' });
+    }) as unknown as typeof fetch;
+    const a = new Agent({ cwd, config: loadConfig({ DEEPCODE_HOME: cwd, ...LOCAL, ...env }, cwd), fetchImpl });
+    assert.equal((await a.runTurn('make a.txt', { approve: async () => ({ type: 'yes' }) })).status, 'done');
+    return sent;
   };
-  assert.match(await run({ path: 'a.txt', old_string: 'old line', new_string: 'new line' }), /already contains your new text/);
-  assert.match(await run({ path: 'a.txt', old_string: 'old line', new_string: 'other' }), /The file is now:\nnew line\nrest/);
-  const outside = path.join(path.dirname(cwd), `${path.basename(cwd)}.txt`);
-  fs.writeFileSync(outside, 'private');
-  t.after(() => fs.rmSync(outside, { force: true }));
-  assert.doesNotMatch(await run({ path: `../${path.basename(outside)}`, old_string: 'x', new_string: 'y' }), /private/);
+  assert.deepEqual(await efforts({}), ['none', 'none', 'low']);
+  assert.deepEqual(await efforts({ DEEPCODE_THINKING: 'disabled' }), ['none', 'none', 'none']);
+  const refused = await efforts({}, () => new Response('{"error":{"message":"\\"m\\" does not support thinking"}}', { status: 400 }));
+  assert.equal(refused.at(-1), 'none');
+  const cut = await efforts({}, () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { reasoning: 'hm' }, finish_reason: 'length' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } }));
+  assert.deepEqual(cut, ['none', 'none', 'low', 'none']);
 });

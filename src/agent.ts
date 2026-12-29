@@ -10,7 +10,7 @@ import { gitStatusSummary, type GitStatusSummary } from './gitinfo.ts';
 import { buildSystemPrompt } from './prompt.ts';
 import { defaultFlags, streamChat, isAbortError, LlmError, type ChatMessage, type ToolCall } from './llm.ts';
 import { activeToolNames, activeToolSpecs, toolsetOf, getTool, listSkills, parseToolArgs, toolsetNames } from './tools/registry.ts';
-import { DO_IT_NOW, editHint, editWarnings, readOrEmpty, recoverToolCall, searchHint, SMALL_TOOLS, stoppedAtPlan, withoutLineNumbers } from './small.ts';
+import { connectedFiles, DO_IT_NOW, editHint, editWarnings, finalCheck, readOrEmpty, recoverToolCall, searchHint, SMALL_TOOLS, stoppedAtPlan, withoutLineNumbers } from './small.ts';
 import type { ToolDef, ToolPreview, ToolResult, ToolRuntime } from './tools/types.ts';
 
 export type ApprovalDecision =
@@ -110,6 +110,8 @@ export class Agent {
     return buildSystemPrompt(this.cwd, listSkills(), small && !this.compactedMessagesTotal ? '' : this.memoryBlock(), small);
   }
 
+  /** False once the server said that the model cannot think. */
+  private canThink = true;
   private reminder: ChatMessage | undefined;
 
   private remind(content: string): void {
@@ -295,6 +297,13 @@ export class Agent {
     this.turns++;
     let usedTaskTool = false;
     let reminders = 0;
+    // Small-model mode: files whose text the model has seen, files it changed, and changes since the last check.
+    const seen = new Set<string>();
+    const changedFiles = new Set<string>();
+    let unchecked = false;
+    let checks = 0;
+    let thinkNext = false;
+    let thoughts = 0;
     const controller = new AbortController();
     this.controller = controller;
     const signal = controller.signal;
@@ -314,6 +323,9 @@ export class Agent {
 
         const startedAt = Date.now();
         const offered = this.offeredTools();
+        const think = thinkNext && this.canThink && this.config.thinkOnCheck === true && thoughts < 4;
+        thinkNext = false;
+        if (think) thoughts++;
         let res;
         try {
           res = await streamChat({
@@ -324,10 +336,10 @@ export class Agent {
             tools: activeToolSpecs(this.activeToolsets).filter((t) => offered.includes(t.function.name)),
             // After a reminder a little variation, or the model repeats the same reply.
             temperature: this.config.smallModel ? (reminders ? 0.4 : 0) : undefined,
-            thinking: this.config.thinking === 'enabled',
+            thinking: this.config.thinking === 'enabled' || think,
             // Ollama turns thinking off with "none"; it does not know DeepSeek's "thinking" field.
-            reasoningEffort: this.config.local && this.config.thinking === 'disabled' ? 'none' : this.config.reasoningEffort,
-            maxTokens: this.config.maxTokens,
+            reasoningEffort: this.config.local && this.config.thinking === 'disabled' ? (think ? 'low' : 'none') : this.config.reasoningEffort,
+            maxTokens: think ? Math.min(this.config.maxTokens, 3000) : this.config.maxTokens,
             signal,
             flags: this.bodyFlags,
             idleTimeoutMs: this.config.idleTimeoutMs,
@@ -339,10 +351,19 @@ export class Agent {
           });
         } catch (err) {
           if (isAbortError(err) || signal.aborted) return { status: 'cancelled' };
+          if (think && err instanceof LlmError && /not support thinking/i.test(err.message)) {
+            this.canThink = false;
+            continue;
+          }
           if (err instanceof LlmError) return { status: 'error', error: err.message };
           return { status: 'error', error: (err as Error).message ?? String(err) };
         }
         const durationMs = Date.now() - startedAt;
+        if (think && res.finishReason === 'length') {
+          // It thought until the limit: ask again without thinking.
+          this.usage = addUsage(this.usage, res.usage);
+          continue;
+        }
         if (this.config.smallModel && !res.toolCalls.length && res.finishReason !== 'length') {
           const call = recoverToolCall(res.content, offered, `text_${this.turns}_${iteration}`);
           if (call) res.toolCalls.push(call);
@@ -375,6 +396,13 @@ export class Agent {
             this.remind(DO_IT_NOW);
             continue;
           }
+          if (this.config.smallModel && unchecked && checks < 2 && reason !== 'length') {
+            checks++;
+            unchecked = false;
+            thinkNext = true;
+            this.remind(finalCheck(this.cwd, [...changedFiles], userInput));
+            continue;
+          }
           if (reason === null || reason === 'stop' || reason === 'tool_calls') return { status: 'done', finishReason: reason };
           const why =
             reason === 'length'
@@ -404,8 +432,12 @@ export class Agent {
             const changes = small && ['edit_file', 'write_file'].includes(def.name) && typeof args.path === 'string' ? path.resolve(this.cwd, args.path) : '';
             const before = changes ? readOrEmpty(changes) : '';
             const result = await def.execute(args, rt);
-            if (changes && result.ok !== false) result.content += editWarnings(this.cwd, changes, before);
-            if (small && def.name === 'read_file') result.content = withoutLineNumbers(result.content);
+            if (changes && result.ok !== false) {
+              result.content += editWarnings(this.cwd, changes, before);
+              changedFiles.add(path.relative(this.cwd, changes).split(path.sep).join('/'));
+              unchecked = true;
+            }
+            if (small && def.name === 'read_file') result.content = withoutLineNumbers(result.content) + (result.ok !== false && typeof args.path === 'string' ? connectedFiles(this.cwd, path.resolve(this.cwd, args.path), seen) : '');
             if (small && def.name === 'search_files' && /^No matches/.test(result.content)) result.content += searchHint(this.cwd, args.pattern);
             return result;
           } catch (err) {
@@ -545,6 +577,7 @@ export class Agent {
             recordResult(call, def, args, { content: 'Cancelled by the user.', display: `${def.name} cancelled`, ok: false });
             return finishCancelled(ci + 1);
           }
+          if (def.name === 'run_command' && result.ok === false) thinkNext = true;
           if (def.name === 'task_list' && result.ok !== false) {
             usedTaskTool = true;
             this.currentNudge = undefined;
