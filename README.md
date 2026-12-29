@@ -11,7 +11,7 @@ deepcode                                     # run it inside your project
 Get a key at [platform.deepseek.com](https://platform.deepseek.com/api_keys). There are no npm dependencies to install. [Website](https://ganeshmantravadi19.github.io/deepseek-deepcode/) · [Python SDK](#python-sdk--deepseek-deepcode-pypi-installable) · [Changelog](CHANGELOG.md)
 
 ```
-  ╭─ ◆ deepcode v1.0.1 ────────────────────────────────────────────────╮
+  ╭─ ◆ deepcode v1.1.0 ────────────────────────────────────────────────╮
   │ deepseek-flash · thinking on · DeepSeek                             │
   │ C:\Users\you\project                                                │
   │ asks before writes & shell commands · /help commands · Ctrl+C …    │
@@ -59,8 +59,8 @@ npm install -g .
 npm link                                     # or, for development: symlink the checkout (rebuild after edits)
 
 # Or from a packed tarball
-npm pack                                     # builds dist/ + runs checks (prepack), then makes deepseek-deepcode-1.0.1.tgz
-npm install -g .\deepseek-deepcode-1.0.1.tgz
+npm pack                                     # builds dist/ + runs checks (prepack), then makes deepseek-deepcode-1.1.0.tgz
+npm install -g .\deepseek-deepcode-1.1.0.tgz
 
 # Or let the helper script do it (checks → pack → global install → verify)
 .\install.ps1                                # Windows PowerShell
@@ -73,7 +73,30 @@ From a checkout without installing: `node src/cli.ts …` works identically. Rel
 
 Flags: `-p/--print`, `--json`, `-y/--auto-approve`, `-C/--cwd <dir>`, `-m/--model <id>`, `--no-plugins`, `--no-color`, `-h/--help`, `-v/--version`. Exit codes of one-shot runs: 0 finished, 1 error or unfinished (cut off, step limit), 2 wrong usage, 130 cancelled. The JSON `status` is `done`, `incomplete`, `limit`, `cancelled` or `error`.
 
-Environment: `DEEPSEEK_API_KEY` (required), `DEEPCODE_MODEL` (default `deepseek-flash`), `DEEPCODE_THINKING` (`enabled` default | `disabled`), `DEEPCODE_REASONING_EFFORT` (`low` default | `medium` | `high` | `max`), `DEEPCODE_MAX_TOKENS` (16000), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000 — prompt-token budget before context compaction), `DEEPCODE_TOOLSETS` (comma-separated tool groups to preload; default `core,plugins`, `all` for everything — other groups load on demand via the `load_tools` tool), `DEEPCODE_TIMEOUT` (120 — seconds without any data before a request counts as lost), `DEEPCODE_API_URL`, `DEEPCODE_SHELL`, `DEEPCODE_BROWSER` (prints PDFs in non-Western scripts), `DEEPCODE_PASS_KEYS` (`1` lets commands and plugins see deepcode's own API keys), `DEEPCODE_ALLOW_PRIVATE_URLS` (`1` lets web tools open local addresses), `DEEPCODE_NO_PLUGINS`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_PRICE_INPUT` / `DEEPCODE_PRICE_CACHE_INPUT` / `DEEPCODE_PRICE_OUTPUT` (USD per 1M tokens for the cost estimate; defaults 0.28 / 0.028 / 0.42), `A2A_API_KEY`. Project instructions come from `DEEPCODE.md` in the working directory (and `~/.deepcode/DEEPCODE.md`) — see "Memory & DEEPCODE.md" below.
+Environment: `DEEPSEEK_API_KEY` (required, except for a model on this computer), `DEEPCODE_MODEL` (default `deepseek-flash`), `DEEPCODE_THINKING` (`enabled` default | `disabled`), `DEEPCODE_REASONING_EFFORT` (`low` default | `medium` | `high` | `max`), `DEEPCODE_MAX_TOKENS` (16000), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000 — prompt-token budget before context compaction), `DEEPCODE_TOOLSETS` (comma-separated tool groups to preload; default `core,plugins`, `all` for everything — other groups load on demand via the `load_tools` tool), `DEEPCODE_TIMEOUT` (120 — seconds without any data before a request counts as lost), `DEEPCODE_API_URL`, `DEEPCODE_SMALL_MODEL` (`1` or `0` turns small-model mode on or off; on by default for a model on this computer), `DEEPCODE_SHELL`, `DEEPCODE_BROWSER` (prints PDFs in non-Western scripts), `DEEPCODE_PASS_KEYS` (`1` lets commands and plugins see deepcode's own API keys), `DEEPCODE_ALLOW_PRIVATE_URLS` (`1` lets web tools open local addresses), `DEEPCODE_NO_PLUGINS`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_PRICE_INPUT` / `DEEPCODE_PRICE_CACHE_INPUT` / `DEEPCODE_PRICE_OUTPUT` (USD per 1M tokens for the cost estimate; defaults 0.28 / 0.028 / 0.42), `A2A_API_KEY`. Project instructions come from `DEEPCODE.md` in the working directory (and `~/.deepcode/DEEPCODE.md`) — see "Memory & DEEPCODE.md" below.
+
+### Models on your computer (Ollama)
+
+```bash
+export DEEPCODE_API_URL=http://localhost:11434/v1/chat/completions
+export DEEPCODE_MODEL=qwen2.5:3b      # a model with tool support that you have pulled
+export DEEPCODE_CONTEXT_TOKENS=12000  # keep this below Ollama's context length
+deepcode
+```
+
+In PowerShell, write `$env:DEEPCODE_MODEL = "qwen2.5:3b"` and so on. No API key is needed, the model costs nothing and your DeepSeek key is not sent to it. Web tools and plugins still reach the internet when you use them.
+
+deepcode then uses small-model mode: a short prompt that lists your files, six basic tools (plus any toolset you name in `DEEPCODE_TOOLSETS`), no thinking (`DEEPCODE_THINKING=check` turns it on for the final check and after a failed command; in our tests that took about 2.5 times as long and solved no more tasks), and help when the model writes a tool call as text, stops at a plan, repeats an edit, breaks a JavaScript or JSON file or drops an export. For JavaScript and TypeScript, reading a file also shows the files it imports, and before the model finishes it must check its changes against your request, broken imports and related tests. Edits and commands still ask first. Small models make many mistakes, and may say that something is done when it is wrong: check each diff. For a large local model, set `DEEPCODE_SMALL_MODEL=0` to get the full prompt and all tools.
+
+**Speed.** A local model spends most of its time writing, and it writes far faster when all of it is on the graphics card. While it is loaded, `ollama ps` should say `100% GPU`. If it does not, make a copy with a shorter context and ask for every layer on the card:
+
+```
+FROM qwen3:8b
+PARAMETER num_ctx 6144
+PARAMETER num_gpu 99
+```
+
+Save that as `Modelfile`, run `ollama create qwen3-8b-6k -f Modelfile`, and set `DEEPCODE_MODEL=qwen3-8b-6k` and `DEEPCODE_CONTEXT_TOKENS=5000`. On a 6 GB card this wrote 32 tokens a second, against 12 with 31 of 37 layers on the card. It needs about 5.7 GB of free graphics memory; if the model does not load, close other programs that use the card or lower `num_ctx`.
 
 ## The experience
 

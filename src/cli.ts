@@ -49,7 +49,8 @@ Environment:
   DEEPCODE_CONTEXT_TOKENS   prompt size at which older messages are dropped (default 64000)
   DEEPCODE_TOOLSETS         tool groups to load at the start (default core,plugins; "all" for every group)
   DEEPCODE_TIMEOUT          seconds without any data before a request counts as lost (default 120)
-  DEEPCODE_API_URL          default https://api.deepseek.com/chat/completions
+  DEEPCODE_API_URL          default https://api.deepseek.com/chat/completions; for Ollama http://localhost:11434/v1/chat/completions (no key needed)
+  DEEPCODE_SMALL_MODEL      1 | 0: short prompt and few tools (default: on for a model on this computer)
   DEEPCODE_HOME             folder for history, user plugins and user instructions (default ~/.deepcode)
   DEEPCODE_SHELL            shell used by run_command (default: cmd.exe on Windows, /bin/sh elsewhere)
   DEEPCODE_BROWSER          browser used to print PDFs in non-Western scripts

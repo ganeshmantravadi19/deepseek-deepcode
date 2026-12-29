@@ -16,7 +16,7 @@ import { palette, glyph, S } from './theme.ts';
 import type { DiffRow } from './diff.ts';
 import type { ToolPreview, ToolResult } from './tools/types.ts';
 
-export const VERSION = '1.0.1';
+export const VERSION = '1.1.0';
 export const THINK_TAIL_LINES = 6;
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -76,6 +76,8 @@ function boxRow(content: string, innerW: number, borderStyle: Style): string {
 
 export interface BannerInfo {
   model: string;
+  /** The model runs on this computer. */
+  local?: boolean;
   cwd: string;
   thinking: string;
   approveMode: 'ask' | 'auto';
@@ -90,7 +92,7 @@ export function bannerLines(info: BannerInfo): string[] {
   const out: string[] = [];
   out.push(hBorder(total, '╭', '╮', `${glyph.diamond} deepcode v${VERSION}`, { fg: palette.brand, bold: true }, '', {}, border));
 
-  const line1 = `${style(visibleText(info.model), { fg: palette.accent, bold: true })}${DIM_SEP()}${style(`thinking ${info.thinking}`, { fg: palette.dim })}${DIM_SEP()}${style('DeepSeek', { fg: palette.dim })}`;
+  const line1 = `${style(visibleText(info.model), { fg: palette.accent, bold: true })}${DIM_SEP()}${style(`thinking ${info.thinking}`, { fg: palette.dim })}${DIM_SEP()}${style(info.local ? 'local model' : 'DeepSeek', { fg: palette.dim })}`;
   const cwdText = truncateAnsi(visibleText(info.cwd), Math.max(10, innerW - 2));
   const line2 = style(cwdText, { fg: palette.text });
   const line3 =

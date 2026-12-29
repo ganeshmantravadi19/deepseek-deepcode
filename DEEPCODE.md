@@ -34,8 +34,8 @@ Implementation: `src/prompt.ts` (`parseInstructionFrontMatter`, `readDeepcodeMd`
 
 ```bash
 npm run build                             # tsc -p tsconfig.build.json → dist/*.js (the npm `bin` is dist/cli.js; Node refuses type stripping inside node_modules)
-npm run check; npm pack                   # prepack builds dist/ + runs typecheck + tests, then makes deepseek-deepcode-1.0.1.tgz (files: dist/, plugins/, README, CHANGELOG, DEEPCODE.md, LICENSE)
-npm install -g ./deepseek-deepcode-1.0.1.tgz   # global install of the npm package (name deepseek-deepcode; command `deepcode`; `npm` name `deepcode` is taken)
+npm run check; npm pack                   # prepack builds dist/ + runs typecheck + tests, then makes deepseek-deepcode-1.1.0.tgz (files: dist/, plugins/, README, CHANGELOG, DEEPCODE.md, LICENSE)
+npm install -g ./deepseek-deepcode-1.1.0.tgz   # global install of the npm package (name deepseek-deepcode; command `deepcode`; `npm` name `deepcode` is taken)
 .\install.ps1  /  ./install.sh               # pack + global install + verify helper scripts
 node src/cli.ts                           # interactive TUI (requires a TTY)
 node src/cli.ts "fix the tests"           # interactive, first prompt sent immediately
@@ -48,7 +48,7 @@ node --test tests/e2e.test.ts             # one test file; add --test-name-patte
 node scripts/check-version.mjs            # fails unless every file that states the version agrees
 node scripts/demo.ts --plain              # static render of the UI components (layout check)
 cd sdk/python && python scripts/sync_node.py && PYTHONPATH=src python -m unittest discover -s tests
-cd sdk/python && python -m pip wheel . --no-deps -w dist   # builds dist/deepseek_deepcode-1.0.1-py3-none-any.whl
+cd sdk/python && python -m pip wheel . --no-deps -w dist   # builds dist/deepseek_deepcode-1.1.0-py3-none-any.whl
 ```
 
 Useful env: `DEEPSEEK_API_KEY` (required), `DEEPCODE_MODEL` (`deepseek-flash`), `DEEPCODE_THINKING` (`enabled`|`disabled`), `DEEPCODE_REASONING_EFFORT` (`low`), `DEEPCODE_MAX_TOKENS` (16000), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000 — prompt-token budget before compaction), `DEEPCODE_TOOLSETS` (comma-separated tool groups to preload; default `core,plugins`, `all` for everything — other groups load on demand via `load_tools`), `DEEPCODE_API_URL`, `DEEPCODE_PRICE_INPUT`/`_CACHE_INPUT`/`_OUTPUT` (cost estimate; defaults 0.28/0.028/0.42 per 1M), `DEEPCODE_NO_PLUGINS`, `DEEPCODE_HOME`, `DEEPCODE_CLI`, `DEEPCODE_NODE`, `DEEPCODE_SHELL`, `DEEPCODE_TIMEOUT` (120 s without data = lost request), `DEEPCODE_PASS_KEYS`, `DEEPCODE_ALLOW_PRIVATE_URLS`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_BROWSER` (browser that prints PDFs in non-Western scripts), `A2A_API_KEY`. Flags: `-p/--print`, `--json`, `-y/--auto-approve`, `-C/--cwd`, `-m/--model`, `--no-plugins`, `--no-color`.

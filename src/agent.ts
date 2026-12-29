@@ -9,7 +9,8 @@ import { TaskStore } from './tasks.ts';
 import { gitStatusSummary, type GitStatusSummary } from './gitinfo.ts';
 import { buildSystemPrompt } from './prompt.ts';
 import { defaultFlags, streamChat, isAbortError, LlmError, type ChatMessage, type ToolCall } from './llm.ts';
-import { activeToolNames, activeToolSpecs, getTool, listSkills, parseToolArgs, toolsetNames } from './tools/registry.ts';
+import { activeToolNames, activeToolSpecs, toolsetOf, getTool, listSkills, parseToolArgs, toolsetNames } from './tools/registry.ts';
+import { connectedFiles, DO_IT_NOW, editHint, editWarnings, finalCheck, readOrEmpty, recoverToolCall, searchHint, SMALL_TOOLS, stoppedAtPlan, withoutLineNumbers } from './small.ts';
 import type { ToolDef, ToolPreview, ToolResult, ToolRuntime } from './tools/types.ts';
 
 export type ApprovalDecision =
@@ -104,7 +105,31 @@ export class Agent {
   }
 
   get systemPrompt(): string {
-    return buildSystemPrompt(this.cwd, listSkills(), this.memoryBlock());
+    const small = this.config.smallModel === true;
+    // A small model gets the task memory only once older messages are gone.
+    return buildSystemPrompt(this.cwd, listSkills(), small && !this.compactedMessagesTotal ? '' : this.memoryBlock(), small);
+  }
+
+  /** False once the server said that the model cannot think. */
+  private canThink = true;
+  private reminder: ChatMessage | undefined;
+
+  private remind(content: string): void {
+    this.reminder = { role: 'user', content };
+    this.messages.push(this.reminder);
+  }
+
+  /** Only for messages about the text itself: those come after the check that the path is inside the project. */
+  private hintFor(tool: string, args: Record<string, unknown>, msg: string): string {
+    return this.config.smallModel && tool === 'edit_file' && /^(old_string (was not found|occurs|is not unique|matches)|No change)/.test(msg) ? editHint(path.resolve(this.cwd, String(args.path)), args) : '';
+  }
+
+  /** Names of the tools offered to the model. A small model gets the basic ones and those of any toolset asked for by name. */
+  private offeredTools(): string[] {
+    const names = activeToolNames(this.activeToolsets);
+    if (!this.config.smallModel) return names;
+    const asked = new Set([...this.activeToolsets].filter((s) => s !== 'core'));
+    return names.filter((n) => SMALL_TOOLS.includes(n) || asked.has(toolsetOf(n)));
   }
 
   private editedFiles(): string[] {
@@ -157,7 +182,7 @@ export class Agent {
 
   /** A deterministic reminder for the model when it has not touched the task list yet this turn. */
   private nudgeFor(iteration: number, usedTaskTool: boolean): string | undefined {
-    if (iteration === 0 || usedTaskTool) return undefined;
+    if (iteration === 0 || usedTaskTool || this.config.smallModel) return undefined;
     const st = this.tasks.getState();
     if (st.tasks.length === 0) {
       return 'Task memory reminder: no tasks recorded for this request yet. Call task_list { "action": "add", "goal": "<the user\'s request>", "titles": ["step 1", "step 2", ...] } now so the plan is stored before you continue.';
@@ -260,6 +285,8 @@ export class Agent {
     }
     if (this.controller) return { status: 'error', error: 'A turn is already running.' };
 
+    // A reminder that got no reply belongs to the turn that ended.
+    if (this.reminder && this.messages.at(-1) === this.reminder) this.messages.pop();
     this.messages.push({ role: 'user', content: userInput });
     // Task memory: remember the request; capture the first request as the goal automatically.
     if (opts.newGoal) this.tasks.startRequest(userInput);
@@ -269,6 +296,14 @@ export class Agent {
     }
     this.turns++;
     let usedTaskTool = false;
+    let reminders = 0;
+    // Small-model mode: files whose text the model has seen, files it changed, and changes since the last check.
+    const seen = new Set<string>();
+    const changedFiles = new Set<string>();
+    let unchecked = false;
+    let checks = 0;
+    let thinkNext = false;
+    let thoughts = 0;
     const controller = new AbortController();
     this.controller = controller;
     const signal = controller.signal;
@@ -287,6 +322,10 @@ export class Agent {
         }
 
         const startedAt = Date.now();
+        const offered = this.offeredTools();
+        const think = thinkNext && this.canThink && this.config.thinkOnCheck === true && thoughts < 4;
+        thinkNext = false;
+        if (think) thoughts++;
         let res;
         try {
           res = await streamChat({
@@ -294,10 +333,13 @@ export class Agent {
             apiKey: this.config.apiKey as string,
             model: this.config.model,
             messages: [{ role: 'system', content: this.systemPrompt }, ...this.messages],
-            tools: activeToolSpecs(this.activeToolsets),
-            thinking: this.config.thinking === 'enabled',
-            reasoningEffort: this.config.reasoningEffort,
-            maxTokens: this.config.maxTokens,
+            tools: activeToolSpecs(this.activeToolsets).filter((t) => offered.includes(t.function.name)),
+            // After a reminder a little variation, or the model repeats the same reply.
+            temperature: this.config.smallModel ? (reminders ? 0.4 : 0) : undefined,
+            thinking: this.config.thinking === 'enabled' || think,
+            // Ollama turns thinking off with "none"; it does not know DeepSeek's "thinking" field.
+            reasoningEffort: this.config.local && this.config.thinking === 'disabled' ? (think ? 'low' : 'none') : this.config.reasoningEffort,
+            maxTokens: think ? Math.min(this.config.maxTokens, 3000) : this.config.maxTokens,
             signal,
             flags: this.bodyFlags,
             idleTimeoutMs: this.config.idleTimeoutMs,
@@ -309,10 +351,23 @@ export class Agent {
           });
         } catch (err) {
           if (isAbortError(err) || signal.aborted) return { status: 'cancelled' };
+          if (think && err instanceof LlmError && /not support thinking/i.test(err.message)) {
+            this.canThink = false;
+            continue;
+          }
           if (err instanceof LlmError) return { status: 'error', error: err.message };
           return { status: 'error', error: (err as Error).message ?? String(err) };
         }
         const durationMs = Date.now() - startedAt;
+        if (think && res.finishReason === 'length') {
+          // It thought until the limit: ask again without thinking.
+          this.usage = addUsage(this.usage, res.usage);
+          continue;
+        }
+        if (this.config.smallModel && !res.toolCalls.length && res.finishReason !== 'length') {
+          const call = recoverToolCall(res.content, offered, `text_${this.turns}_${iteration}`);
+          if (call) res.toolCalls.push(call);
+        }
         this.usage = addUsage(this.usage, res.usage);
         if (typeof res.usage.prompt === 'number' && res.usage.prompt > 0) this.lastPromptTokens = res.usage.prompt;
 
@@ -336,6 +391,18 @@ export class Agent {
 
         if (res.toolCalls.length === 0) {
           const reason = res.finishReason;
+          if (this.config.smallModel && reason !== 'length' && reminders < (res.content.trim() ? 1 : 2) && stoppedAtPlan(res.content)) {
+            reminders++;
+            this.remind(DO_IT_NOW);
+            continue;
+          }
+          if (this.config.smallModel && unchecked && checks < 2 && reason !== 'length') {
+            checks++;
+            unchecked = false;
+            thinkNext = true;
+            this.remind(finalCheck(this.cwd, [...changedFiles], userInput));
+            continue;
+          }
           if (reason === null || reason === 'stop' || reason === 'tool_calls') return { status: 'done', finishReason: reason };
           const why =
             reason === 'length'
@@ -361,11 +428,22 @@ export class Agent {
         /** Execute a tool without approval; aborts propagate, other errors become results. */
         const runOne = async (def: ToolDef, args: Record<string, unknown>): Promise<ToolResult> => {
           try {
-            return await def.execute(args, rt);
+            const small = this.config.smallModel === true;
+            const changes = small && ['edit_file', 'write_file'].includes(def.name) && typeof args.path === 'string' ? path.resolve(this.cwd, args.path) : '';
+            const before = changes ? readOrEmpty(changes) : '';
+            const result = await def.execute(args, rt);
+            if (changes && result.ok !== false) {
+              result.content += editWarnings(this.cwd, changes, before);
+              changedFiles.add(path.relative(this.cwd, changes).split(path.sep).join('/'));
+              unchecked = true;
+            }
+            if (small && def.name === 'read_file') result.content = withoutLineNumbers(result.content) + (result.ok !== false && typeof args.path === 'string' ? connectedFiles(this.cwd, path.resolve(this.cwd, args.path), seen) : '');
+            if (small && def.name === 'search_files' && /^No matches/.test(result.content)) result.content += searchHint(this.cwd, args.pattern);
+            return result;
           } catch (err) {
             if (isAbortError(err)) throw err;
             const msg = (err as Error).message ?? String(err);
-            return { content: `Error: ${msg}`, display: `${def.name} failed · ${msg.split('\n')[0].slice(0, 90)}`, ok: false };
+            return { content: `Error: ${msg}${this.hintFor(def.name, args, msg)}`, display: `${def.name} failed · ${msg.split('\n')[0].slice(0, 90)}`, ok: false };
           }
         };
 
@@ -446,7 +524,7 @@ export class Agent {
               preview = def.preview ? await def.preview(args, rt) : null;
             } catch (e) {
               const msg = (e as Error).message ?? String(e);
-              recordResult(call, def, args, { content: `Error: ${msg}`, display: `${def.name} failed · ${msg.split('\n')[0].slice(0, 80)}`, ok: false });
+              recordResult(call, def, args, { content: `Error: ${msg}${this.hintFor(def.name, args, msg)}`, display: `${def.name} failed · ${msg.split('\n')[0].slice(0, 80)}`, ok: false });
               ci++;
               continue;
             }
@@ -499,6 +577,7 @@ export class Agent {
             recordResult(call, def, args, { content: 'Cancelled by the user.', display: `${def.name} cancelled`, ok: false });
             return finishCancelled(ci + 1);
           }
+          if (def.name === 'run_command' && result.ok === false) thinkNext = true;
           if (def.name === 'task_list' && result.ok !== false) {
             usedTaskTool = true;
             this.currentNudge = undefined;

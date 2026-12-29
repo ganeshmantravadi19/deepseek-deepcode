@@ -20,6 +20,7 @@
  * only when the project has no DEEPCODE.md — the first of AGENTS.md, CLAUDE.md,
  * GEMINI.md as a compatibility fallback.
  */
+import { smallModelIntro } from './small.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -228,7 +229,7 @@ export interface PromptSkill {
   plugin?: string;
 }
 
-export function buildSystemPrompt(cwd: string, skills: PromptSkill[] = [], memoryBlock = ''): string {
+export function buildSystemPrompt(cwd: string, skills: PromptSkill[] = [], memoryBlock = '', small = false): string {
   const date = new Date().toISOString().slice(0, 10);
   const home = os.homedir();
   // The same choice as run_command makes; without DEEPCODE_SHELL, Node uses ComSpec or /bin/sh, not $SHELL.
@@ -236,7 +237,8 @@ export function buildSystemPrompt(cwd: string, skills: PromptSkill[] = [], memor
   const shellName = /^cmd(\.exe)?$/i.test(path.win32.basename(shell)) ? 'cmd.exe (Windows syntax; one line per command, join steps with &&)' : shell;
   const parts: string[] = [];
 
-  parts.push(`You are deepcode, a coding agent working in a terminal on the user's machine.
+  if (small) parts.push(smallModelIntro(cwd, shellName));
+  else parts.push(`You are deepcode, a coding agent working in a terminal on the user's machine.
 
 Environment:
 - Working directory: ${cwd}
@@ -281,7 +283,7 @@ Built-in tools are grouped into toolsets so every request stays lean. Core tools
 - plugins: tools from installed plugins (loaded automatically when installed)
 - Task memory: task_list (persistent goal + task list, injected into every request).`);
 
-  if (skills.length) {
+  if (skills.length && !small) {
     parts.push(
       'Plugin skills (guidance from enabled plugins; read the full text with plugin_skill { name } before applying it):\n' +
         skills.map((s) => `- ${s.name}${s.plugin ? ` [${s.plugin}]` : ''}${s.description ? `: ${s.description}` : ''}`).join('\n'),
