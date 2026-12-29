@@ -1,6 +1,14 @@
 # deepcode
 
-A zero-dependency terminal coding agent powered by DeepSeek. It needs Node 24 and nothing else at runtime: no `node_modules`. The only thing deepcode needs is `DEEPSEEK_API_KEY` in the environment.
+A terminal coding agent powered by DeepSeek. It reads your code, edits files and runs commands, and asks before it writes a file or runs a shell command.
+
+```bash
+npm install -g deepseek-deepcode             # needs Node 24 or newer
+export DEEPSEEK_API_KEY=sk-...               # PowerShell: $env:DEEPSEEK_API_KEY = "sk-..."
+deepcode                                     # run it inside your project
+```
+
+Get a key at [platform.deepseek.com](https://platform.deepseek.com/api_keys). There are no npm dependencies to install. [Website](https://ganeshmantravadi19.github.io/deepseek-deepcode/) · [Python SDK](#python-sdk--deepseek-deepcode-pypi-installable) · [Changelog](CHANGELOG.md)
 
 ```
   ╭─ ◆ deepcode v1.0.1 ────────────────────────────────────────────────╮
@@ -13,38 +21,20 @@ A zero-dependency terminal coding agent powered by DeepSeek. It needs Node 24 an
   ❯ fix the failing test in src/parser.ts
 ```
 
-Landing page (in the repository, not in the npm package): `site/index.html` is a self-contained page (no build step; open it directly or serve it with `python -m http.server` from `site/`). `site/artifact.html` is the same page in artifact-fragment form (no outer HTML skeleton, safe-area gutters) used for the claude.ai artifact. The repo root also carries a copy at `index.html` (plus `.nojekyll`) because GitHub Pages is set to "Deploy from a branch" (main / root) and serves the root `index.html` at https://ganeshmantravadi19.github.io/deepseek-deepcode/ — keep it identical to `site/index.html` after editing (or switch Pages to GitHub Actions and drop the root copy).
-
 ## Install
 
-Source: [github.com/ganeshmantravadi19/deepseek-deepcode](https://github.com/ganeshmantravadi19/deepseek-deepcode). Clone it with `git clone https://github.com/ganeshmantravadi19/deepseek-deepcode.git`, or install the `deepseek-deepcode` package as below.
-
-Requires **Node 24+** (native TypeScript type stripping). The npm package is `deepseek-deepcode` (the `deepcode` name on npm is taken by an unrelated package) and it installs the **`deepcode`** command. The Python SDK is also `deepseek-deepcode` on PyPI and bundles the same CLI.
-
-```powershell
-# 1) Global CLI from a packed tarball (works offline, no npm account needed)
-cd deepcode
-npm ci --ignore-scripts                      # TypeScript, for the build only
-npm pack                                     # builds dist/ + runs checks (prepack), then makes deepseek-deepcode-1.0.1.tgz
-npm install -g .\deepseek-deepcode-1.0.1.tgz
-deepcode --version
-
-# …or via the helper scripts (checks → pack → global install → verify)
-.\install.ps1                                # Windows PowerShell
-./install.sh                                 # macOS / Linux / Git Bash
-
-# 2) Or install straight from the checkout folder
-npm ci --ignore-scripts
-npm run build                                # dist/cli.js is the bin (Node cannot strip types inside node_modules)
-npm install -g .                             # from deepcode/
-npm link                                     # dev shortcut: symlink the checkout to dist/cli.js (rebuild after edits)
-
-# 3) Or from the public registry
+```bash
 npm install -g deepseek-deepcode
+deepcode --version
 ```
 
+The npm package is `deepseek-deepcode` (the `deepcode` name on npm is taken by an unrelated package) and it installs the **`deepcode`** command. The Python SDK is also `deepseek-deepcode` on PyPI and bundles the same CLI.
+
+Requires **Node 24+**. Check with `node --version`; if yours is older, get a current one from [nodejs.org](https://nodejs.org/) or your version manager (for example `nvm install 24`).
+
+Then, in any project:
+
 ```powershell
-# Then, in any project:
 $env:DEEPSEEK_API_KEY = "sk-..."             # PowerShell   (bash: export DEEPSEEK_API_KEY=sk-...)
 cd C:\path\to\project
 deepcode                                     # interactive session
@@ -54,6 +44,30 @@ deepcode -p --json "fix the tests"           # one-shot with a JSON result (scri
 type notes.txt | deepcode -p "summarise" -   # "-" adds standard input to the prompt
 deepcode plugins install graphics            # optional bundled plugins (also: gpu)
 ```
+
+<details>
+<summary>Install from source or from a packed tarball</summary>
+
+```powershell
+git clone https://github.com/ganeshmantravadi19/deepseek-deepcode.git
+cd deepseek-deepcode
+npm ci --ignore-scripts                      # TypeScript, for the build only
+
+# From the checkout
+npm run build                                # dist/cli.js is the bin (Node cannot strip types inside node_modules)
+npm install -g .
+npm link                                     # or, for development: symlink the checkout (rebuild after edits)
+
+# Or from a packed tarball
+npm pack                                     # builds dist/ + runs checks (prepack), then makes deepseek-deepcode-1.0.1.tgz
+npm install -g .\deepseek-deepcode-1.0.1.tgz
+
+# Or let the helper script do it (checks → pack → global install → verify)
+.\install.ps1                                # Windows PowerShell
+./install.sh                                 # macOS / Linux / Git Bash
+```
+
+</details>
 
 From a checkout without installing: `node src/cli.ts …` works identically. Releases are published by GitHub Actions from a version tag (see `DEEPCODE.md`).
 
@@ -71,15 +85,35 @@ Environment: `DEEPSEEK_API_KEY` (required), `DEEPCODE_MODEL` (default `deepseek-
 - **Task memory** — the goal, a task checklist, your requests and the non-committed work are injected into every request by code, so the agent keeps track across long tool loops, compaction and restarts (see "Memory & DEEPCODE.md"). A reminder nudges the model to use `task_list` when it has not; the status line shows `tasks 2/4`; `/task` shows or edits the list.
 - **Slash commands** — `/help`, `/clear` (conversation, counters, edit log, task memory), `/diff` (every change made this session, net diff per file), `/thinking [collapse|keep|quiet]`, `/task [show|add <title>|start|done|block|pending|cancel <id>|goal <text>|clear]`, `/cost`, `/plugins [list|enable <n>|disable <n>|trust|reload]`, `/exit`.
 
-## Tools (65 built-in + plugin tools)
+## Tools
+
+deepcode is a coding agent first. A session starts with the core tools below plus any plugins you enable. The other built-in tools are grouped into toolsets that the model loads only when a task calls for them, so their definitions are not sent with an ordinary coding request. Preload a group with `DEEPCODE_TOOLSETS`, for example `core,plugins,web`.
 
 Read-only/local tools run automatically; the confirm tools are `edit_file`, `write_file`, `run_command`, `cloud_cli`, `kubectl_cli`, `drawio_create`, `mermaid_create`, `document_write`, `document_edit`, `a2a_send_message` (plus plugin tools unless they opt out).
+
+**Core, always on**
 
 | Area | Tools |
 |---|---|
 | Coding | `read_file`, `list_dir`, `search_files`, `edit_file` (exact unique string replace, keeps line endings and the byte order mark; refuses files that are not UTF-8), `write_file`, `run_command` (streams output, timeout, kill tree on cancel) — all confined to the working directory |
 | Task memory | `task_list` — persistent goal + checklist + request log in `.deepcode/tasks.json` (`show`, `set_goal`, `add`, `update`, `remove`, `clear`); injected into every request with a Non-committed work section (tasks in progress/pending/blocked, git status, files changed by deepcode). The section is omitted when the code is fresh (nothing pending, clean tree, no edits) |
+| Plugins | `plugin_skill` (read plugin skills on demand) + tools from enabled plugins |
+
+**Common extras, loaded on demand**
+
+| Area | Tools |
+|---|---|
 | Web | `web_search` (DuckDuckGo HTML/Lite, no key), `web_fetch` (HTML→text, JSON pretty-printed, 40k cap; public addresses only) |
+| Security & review | `code_review`, `security_scan` (secrets redacted, injection sinks, TLS off, weak hashes…), `dep_vuln_scan` (OSV.dev for npm `package.json`/`package-lock.json` + pinned `requirements.txt`), `header_audit` (HTTP security headers + cookie flags) |
+| Documents | `document_read` (Word `.docx`/`.doc` → Markdown, Excel `.xlsx`/`.xls` → tables, PDF → text by page; opens locked files with their password; reads scanned pages with Windows' own OCR, or Tesseract + poppler elsewhere; shows PDF form values and comments; says what it could not show or what is damaged; text in PDF columns comes in the order the file draws it), `document_edit` (changes text in `.docx` and cells in `.xlsx` and keeps images, charts, styles and macros), `document_write` (Markdown → Word or PDF; rows → Excel with real numbers, dates and formulas). No npm dependencies. PDFs in scripts beyond Western European are printed by the installed Edge/Chrome/Chromium (`DEEPCODE_BROWSER` sets the path) |
+| Data | `data_explore` — exploratory data analysis of CSV, TSV, Excel (`.xlsx`, `.xls`) and JSON tables, computed by code over all rows: types, missing values, duplicates, statistics, outliers, distributions, categories, correlations, links with a `target` column, data-quality warnings |
+| UI & diagrams | `ui_guide` (design playbook), `color_tool` (scales, WCAG contrast, nearest accessible colour, semantic palettes), `font_search` (Google Fonts), `icon_search`/`icon_get` (Lucide), `drawio_create` (.drawio XML with layered layout), `mermaid_check`/`mermaid_create` |
+
+<details>
+<summary><b>Specialist toolsets, loaded on demand</b>: science, patents, maths and algorithms, compliance, cloud platforms, machine learning</summary>
+
+| Area | Tools |
+|---|---|
 | Biology | `bio_search` / `bio_fetch` — PubMed, UniProt, RCSB PDB, PubChem, ClinicalTrials.gov |
 | Ontology & taxonomy | `ontology_search` / `ontology_fetch` (EMBL-EBI OLS: GO, DOID, HP, MONDO, ChEBI, UBERON, EFO, MeSH…); `taxonomy_search` / `taxonomy_fetch` (NCBI Taxonomy lineage, GBIF) |
 | Patents | `patent_search` / `patent_fetch` (Google Patents: hits with dates/assignee/inventor; title, abstract, claims, description) |
@@ -87,13 +121,10 @@ Read-only/local tools run automatically; the confirm tools are `edit_file`, `wri
 | Mathematics | `math_eval` (exact BigInt rationals: `2^100`, `nCr(52,5)`, `sqrt(2)`, trig/log), `oeis_search` |
 | Algorithms | `algo_graph` (Dijkstra, topological sort, Kruskal MST, Tarjan SCC, components, BFS, DFS), `algo_string` (Levenshtein+alignment, LCS, KMP, palindrome, anagram, Z), `algo_number` (factorize ≤10^18, Miller-Rabin, sieve, divisors, totient, gcd/lcm/egcd, mod_pow) |
 | Compliance | `gxp_guide` (Part 11, Annex 11, ALCOA+, GAMP 5/CSV, validation docs, deviations/CAPA/change control, audits, GCP/GMP/GDP/GVP/GLP), `gxp_rtm` (traceability matrix + gaps); `gdpr_guide`, `hipaa_guide`, `sox_guide` |
-| Security & review | `code_review`, `security_scan` (secrets redacted, injection sinks, TLS off, weak hashes…), `dep_vuln_scan` (OSV.dev for npm `package.json`/`package-lock.json` + pinned `requirements.txt`), `header_audit` (HTTP security headers + cookie flags) |
-| UI & diagrams | `ui_guide` (design playbook), `color_tool` (scales, WCAG contrast, nearest accessible colour, semantic palettes), `font_search` (Google Fonts), `icon_search`/`icon_get` (Lucide), `drawio_create` (.drawio XML with layered layout), `mermaid_check`/`mermaid_create` |
-| Documents | `document_read` (Word `.docx`/`.doc` → Markdown, Excel `.xlsx`/`.xls` → tables, PDF → text by page; opens locked files with their password; reads scanned pages with Windows' own OCR, or Tesseract + poppler elsewhere; shows PDF form values and comments; says what it could not show or what is damaged; text in PDF columns comes in the order the file draws it), `document_edit` (changes text in `.docx` and cells in `.xlsx` and keeps images, charts, styles and macros), `document_write` (Markdown → Word or PDF; rows → Excel with real numbers, dates and formulas). No npm dependencies. PDFs in scripts beyond Western European are printed by the installed Edge/Chrome/Chromium (`DEEPCODE_BROWSER` sets the path) |
-| Data | `data_explore` — exploratory data analysis of CSV, TSV, Excel (`.xlsx`, `.xls`) and JSON tables, computed by code over all rows: types, missing values, duplicates, statistics, outliers, distributions, categories, correlations, links with a `target` column, data-quality warnings |
 | Platforms | `veeva_guide`, `veeva_vql_lint`; `a2a_guide`, `a2a_agent_card`, `a2a_send_message` (JSON-RPC `message/send`); `cloud_guide` (AWS/Azure/GCP cheat-sheets), `cloud_cli` (`aws`/`az`/`gcloud`, no shell, approved); `palantir_guide`, `dataiku_guide`, `terraform_guide`, `pulumi_guide`, `kubernetes_guide`, `kubectl_cli` (approved) |
 | ML & deep learning | `ml_metrics` (classification/regression, ROC AUC, log loss, Brier), `ml_split` (seeded, stratified, k-fold), `ml_guide`, `dl_architect` (task recipes), `dl_guide` (transformers, RAG, training, troubleshooting) |
-| Plugins | `plugin_skill` (read plugin skills on demand) + tools from enabled plugins |
+
+</details>
 
 ## Plugins
 
@@ -247,3 +278,7 @@ Coverage: ANSI width/wrapping, diff correctness, Markdown rendering, task memory
 - Plugins are code: module plugins run with full Node permissions when they load. Install or trust only files you have checked; disabled and untrusted plugins are not imported.
 - `--auto-approve` skips all approvals — use only in sandboxes or tests.
 - The cost estimate uses DeepSeek's reported token counts and configurable price defaults; the API billing is authoritative.
+
+## Landing page
+
+`site/index.html` is a self-contained page with no build step: open it directly, or run `python -m http.server` in `site/`. A push to `main` that changes `site/` deploys it to [GitHub Pages](https://ganeshmantravadi19.github.io/deepseek-deepcode/) through `.github/workflows/pages.yml`. `site/artifact.html` is the same page without the outer HTML skeleton, for claude.ai artifacts. Neither is in the npm package.
