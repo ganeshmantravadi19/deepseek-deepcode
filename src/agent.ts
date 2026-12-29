@@ -110,6 +110,13 @@ export class Agent {
     return buildSystemPrompt(this.cwd, listSkills(), small && !this.compactedMessagesTotal ? '' : this.memoryBlock(), small);
   }
 
+  private reminder: ChatMessage | undefined;
+
+  private remind(content: string): void {
+    this.reminder = { role: 'user', content };
+    this.messages.push(this.reminder);
+  }
+
   /** Only for messages about the text itself: those come after the check that the path is inside the project. */
   private hintFor(tool: string, args: Record<string, unknown>, msg: string): string {
     return this.config.smallModel && tool === 'edit_file' && /^(old_string (was not found|occurs|is not unique|matches)|No change)/.test(msg) ? editHint(path.resolve(this.cwd, String(args.path)), args) : '';
@@ -276,6 +283,8 @@ export class Agent {
     }
     if (this.controller) return { status: 'error', error: 'A turn is already running.' };
 
+    // A reminder that got no reply belongs to the turn that ended.
+    if (this.reminder && this.messages.at(-1) === this.reminder) this.messages.pop();
     this.messages.push({ role: 'user', content: userInput });
     // Task memory: remember the request; capture the first request as the goal automatically.
     if (opts.newGoal) this.tasks.startRequest(userInput);
@@ -363,7 +372,7 @@ export class Agent {
           const reason = res.finishReason;
           if (this.config.smallModel && reason !== 'length' && reminders < (res.content.trim() ? 1 : 2) && stoppedAtPlan(res.content)) {
             reminders++;
-            this.messages.push({ role: 'user', content: DO_IT_NOW });
+            this.remind(DO_IT_NOW);
             continue;
           }
           if (reason === null || reason === 'stop' || reason === 'tool_calls') return { status: 'done', finishReason: reason };

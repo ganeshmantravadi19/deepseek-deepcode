@@ -59,7 +59,7 @@ export function deepcodeHome(env: NodeJS.ProcessEnv = process.env): string {
 
 function isLocal(url: string): boolean {
   try {
-    return /^(localhost|127(\.\d+){3}|\[::1\])$/.test(new URL(url).hostname);
+    return /^((.+\.)?localhost\.?|127(\.\d+){3}|\[::1\])$/.test(new URL(url).hostname);
   } catch {
     return false;
   }
@@ -68,25 +68,26 @@ function isLocal(url: string): boolean {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): Config {
   const home = deepcodeHome(env);
   const apiUrl = env.DEEPCODE_API_URL?.trim() || env.DEEPSEEK_API_URL?.trim() || 'https://api.deepseek.com/chat/completions';
-  // A DeepSeek model name at a local address is a proxy to DeepSeek, not a model on this computer (those look like "deepseek-r1:8b").
-  const proxy = /^deepseek-[^:]*$/.test(env.DEEPCODE_MODEL?.trim() || 'deepseek-flash');
+  // One of the names of DeepSeek's own API at a local address is a proxy to DeepSeek, not a model on this computer.
+  const proxy = /^deepseek-(flash|pro|chat|reasoner)$/.test(env.DEEPCODE_MODEL?.trim() || 'deepseek-flash');
   const local = isLocal(apiUrl) && !proxy;
   const small = env.DEEPCODE_SMALL_MODEL?.trim();
+  const smallModel = small ? small !== '0' : local;
   return {
     cwd,
     // A server on this computer needs no key, and does not get the real one.
     apiKey: local ? 'local' : env.DEEPSEEK_API_KEY?.trim() || undefined,
     apiUrl,
     local,
-    smallModel: small ? small !== '0' : local,
+    smallModel,
     model: env.DEEPCODE_MODEL?.trim() || 'deepseek-flash',
     // Thinking makes a small local model many times slower, so there it is off unless asked for.
-    thinking: (env.DEEPCODE_THINKING?.trim() || (local && small !== '0' ? 'disabled' : 'enabled')) === 'disabled' ? 'disabled' : 'enabled',
+    thinking: (env.DEEPCODE_THINKING?.trim() || (smallModel ? 'disabled' : 'enabled')) === 'disabled' ? 'disabled' : 'enabled',
     reasoningEffort: env.DEEPCODE_REASONING_EFFORT?.trim() || 'low',
     maxTokens: Math.max(256, Math.floor(num(env.DEEPCODE_MAX_TOKENS, 16000))),
     maxIterations: Math.max(1, Math.floor(num(env.DEEPCODE_MAX_ITERATIONS, 30))),
     contextTokens: Math.max(4000, Math.floor(num(env.DEEPCODE_CONTEXT_TOKENS, 64000))),
-    toolsets: parseToolsets(env.DEEPCODE_TOOLSETS),
+    toolsets: smallModel && !env.DEEPCODE_TOOLSETS?.trim() ? ['core'] : parseToolsets(env.DEEPCODE_TOOLSETS),
     prices: {
       input: num(env.DEEPCODE_PRICE_INPUT, local ? 0 : 0.28),
       cacheInput: num(env.DEEPCODE_PRICE_CACHE_INPUT, local ? 0 : 0.028),
