@@ -48,7 +48,7 @@ test('hyde_search: a passage in the documents\' own words finds what the questio
   assert.equal(first(plain.content), 'docs/money.md');
   const r = await hyde.execute({ question, hypothetical: ['A customer may request reimbursement of the purchase within 14 days.', 'Reimbursement is paid to the customer after a purchase.'] }, { cwd });
   assert.equal(first(r.content), 'docs/billing.md');
-  assert.match(r.content, /billing\.md:1-2/);
+  assert.match(r.content, /billing\.md:1-1/);
   assert.match(r.content, /word matching/);
   assert.doesNotMatch(r.content, /14 days|node_modules|credentials|\.env/);
 });
@@ -64,6 +64,49 @@ test('hyde_search: stays in the project, needs a passage, and says when nothing 
   assert.equal((await hyde.execute({ question: 'q', hypothetical: [] }, { cwd })).ok, false);
   const none = await hyde.execute({ question: 'zebra', hypothetical: ['quagga'], top_k: 'many' }, { cwd });
   assert.match(none.content, /Nothing similar found.*Skipped 1 files over 1 MB/);
+});
+
+test('hyde_search: skips files that look like secrets, but not code about them, and says so', async (t) => {
+  env(t, { DEEPCODE_EMBED_URL: undefined });
+  const secret = ['token.json', 'secrets.md', 'credentials.md', 'secrets/a.txt', 'conf/private-keys/b.md', 'apiKeys.yaml', 'api_key.txt', 'my-service-account.json', 'prod.env.json', 'Passwords.csv', 'accessToken.txt', 'auth.json'];
+  const open = ['src/token.ts', 'src/credentials.py', 'docs/tokenizer.md', 'docs/environment.md', 'docs/author.md', 'keyboard.md'];
+  const cwd = project(t, Object.fromEntries([...secret, ...open].map((f) => [f, `zebra in ${f}\n`])));
+  const ask = { question: 'zebra', hypothetical: ['zebra'], top_k: 20 };
+  const r = await hyde.execute(ask, { cwd });
+  assert.deepEqual([...r.content.matchAll(/^\[\d+\] (\S+):1-1$/gm)].map((m) => m[1]).sort(), [...open].sort());
+  assert.match(r.content, new RegExp(`Skipped ${secret.length} files whose name or folder suggests secrets`));
+  for (const p of ['token.json', 'secrets']) assert.match((await hyde.execute({ ...ask, path: p }, { cwd })).content, /^No readable text files there\. Skipped 1 files/);
+});
+
+test('hyde_search: finds text at the end of a very long line, and reports what it could not read', async (t) => {
+  env(t, { DEEPCODE_EMBED_URL: undefined });
+  const cwd = project(t, { 'long.md': `first\n${'word '.repeat(3000)}zebra crossing\nlast\n`, 'locked.md': 'zebra' });
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', ((f: string, ...rest: []) => {
+    if (String(f).endsWith('locked.md')) throw new Error('EACCES');
+    return read(f, ...rest);
+  }) as typeof fs.readFileSync);
+  const r = await hyde.execute({ question: 'zebra', hypothetical: ['zebra crossing'] }, { cwd });
+  assert.match(r.content, /\[1\] long\.md:2-3\n[^]*zebra crossing/);
+  assert.match(r.content, /Could NOT read 1 files/);
+});
+
+test('hyde_search: an embedding key is not sent over plain http to another computer', async (t) => {
+  env(t, { DEEPCODE_EMBED_URL: 'http://embed.example/v1/embeddings', DEEPCODE_EMBED_MODEL: 'm', DEEPCODE_EMBED_KEY: 'k' });
+  const sent: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (u: string) => {
+    sent.push(String(u));
+    throw new Error('stub');
+  });
+  const cwd = project(t, DOCS);
+  const ask = { question: 'invoices', hypothetical: ['Invoices are issued.'] };
+  assert.match((await hyde.execute(ask, { cwd })).content, /embeddings failed: DEEPCODE_EMBED_KEY is sent only over https/);
+  assert.deepEqual(sent, []);
+  for (const u of ['http://127.0.0.1:9/v1/embeddings', 'https://embed.example/v1/embeddings']) {
+    process.env.DEEPCODE_EMBED_URL = u;
+    await hyde.execute(ask, { cwd });
+  }
+  assert.equal(sent.length, 2);
 });
 
 test('hyde_search: with an embedding service it ranks by the mean vector, reuses vectors, and falls back openly', async (t) => {

@@ -13,7 +13,10 @@ import { createHash } from 'node:crypto';
 
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'out', 'target', 'vendor', 'coverage', '__pycache__', 'venv', 'site-packages']);
 const TEXT_EXT = new Set('.md .mdx .txt .rst .adoc .org .html .htm .csv .tsv .json .jsonl .yaml .yml .toml .ini .xml .sql .js .jsx .mjs .cjs .ts .tsx .py .rb .go .java .kt .cs .php .rs .c .h .cpp .hpp .swift .sh .ps1 .css .scss .vue .svelte .r .lua .proto .graphql'.split(' '));
-const SECRET = /^(\.env.*|.*\.(pem|key|p12|pfx)|id_[a-z0-9]+|.*(credential|secret).*\.(json|ya?ml|toml|ini|txt))$/i;
+const CODE_EXT = new Set('.js .jsx .mjs .cjs .ts .tsx .py .rb .go .java .kt .cs .php .rs .c .h .cpp .hpp .swift .css .scss .vue .svelte .r .lua .proto .graphql'.split(' '));
+const SECRET_FILE = /(^|[^a-z0-9])\.?env([^a-z0-9]|$)|^id_(rsa|dsa|ecdsa|ed25519)|^auth\.[a-z]+$|^kubeconfig/;
+const SECRET_WORD = /secret|credential|passw(or)?d|passphrase|(^|[^a-z0-9])(token|pwd)s?([^a-z0-9]|$)|(api|access|private|signing|encryption)[^a-z0-9]?keys?([^a-z0-9]|$)|service[^a-z0-9]?account/;
+const SECRET_DIR = /^\.?(secrets?|credentials?|passwords?|(private|api)[-_]?keys?)$/i;
 const MAX_FILES = 5000;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_CHUNKS = 40000;
@@ -21,6 +24,14 @@ const MAX_DENSE_CHUNKS = 4000;
 const CHUNK_LINES = 30;
 const CHUNK_OVERLAP = 6;
 const CHUNK_CHARS = 2400;
+const LINE_PIECES = new RegExp(`[^]{1,${CHUNK_CHARS}}`, 'g');
+
+/** Files whose name or folder says that they hold secrets. Source code may be named after secrets, so there only .env counts. */
+function looksSecret(rel) {
+  const parts = rel.split(/[\\/]/);
+  const name = parts.pop().replace(/(\p{Ll}|\p{N})(\p{Lu})/gu, '$1-$2').toLowerCase();
+  return SECRET_FILE.test(name) || parts.some((d) => SECRET_DIR.test(d)) || (!CODE_EXT.has(path.extname(name)) && SECRET_WORD.test(name));
+}
 
 /** An absolute path that is inside the project, also after links are followed. The path itself need not exist yet. */
 function inside(cwd, input) {
@@ -36,13 +47,18 @@ function inside(cwd, input) {
 
 function collect(root, start, signal) {
   const files = [];
-  const notes = { large: 0, more: false };
+  const notes = { large: 0, secret: 0, unreadable: 0, more: false };
   const visit = (file) => {
     const name = path.basename(file);
-    if (SECRET.test(name) || !TEXT_EXT.has(path.extname(name).toLowerCase())) return;
-    if (files.length >= MAX_FILES) notes.more = true;
-    else if (fs.statSync(file).size > MAX_FILE_BYTES) notes.large++;
-    else files.push(file);
+    if (!TEXT_EXT.has(path.extname(name).toLowerCase())) return;
+    if (looksSecret(path.relative(root, file))) return void notes.secret++;
+    if (files.length >= MAX_FILES) return void (notes.more = true);
+    try {
+      if (fs.statSync(file).size > MAX_FILE_BYTES) notes.large++;
+      else files.push(file);
+    } catch {
+      notes.unreadable++;
+    }
   };
   const walk = (dir) => {
     signal?.throwIfAborted();
@@ -50,6 +66,7 @@ function collect(root, start, signal) {
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
+      notes.unreadable++;
       return;
     }
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
@@ -70,17 +87,19 @@ function collect(root, start, signal) {
     try {
       text = fs.readFileSync(file, 'utf8');
     } catch {
+      notes.unreadable++;
       continue;
     }
     if (text.includes('\0')) continue;
-    const lines = text.split(/\r?\n/);
+    // Lines longer than a passage are cut into pieces that keep their line number.
+    const lines = text.replace(/\r?\n$/, '').split(/\r?\n/).flatMap((line, i) => (line.match(LINE_PIECES) ?? ['']).map((s) => ({ s, at: i + 1 })));
     const name = path.relative(root, file).split(path.sep).join('/');
     for (let from = 0; from < lines.length; ) {
       let to = from;
       let size = 0;
-      while (to < lines.length && to - from < CHUNK_LINES && (to === from || size + lines[to].length < CHUNK_CHARS)) size += lines[to++].length + 1;
-      const body = lines.slice(from, to).join('\n').slice(0, CHUNK_CHARS);
-      if (body.trim()) chunks.push({ file: name, from: from + 1, to, text: body });
+      while (to < lines.length && to - from < CHUNK_LINES && (to === from || size + lines[to].s.length < CHUNK_CHARS)) size += lines[to++].s.length + 1;
+      const body = lines.slice(from, to).map((l) => l.s).join('\n');
+      if (body.trim()) chunks.push({ file: name, from: lines[from].at, to: lines[to - 1].at, text: body });
       if (chunks.length >= MAX_CHUNKS) {
         notes.more = true;
         return { files, chunks, notes };
@@ -146,6 +165,8 @@ export function lexicalScores(chunks, question, passages) {
 const vectors = new Map(); // model + text hash -> unit vector, for this session
 
 async function embed(texts, cfg, signal) {
+  const { protocol, hostname } = new URL(cfg.url);
+  if (cfg.key && protocol !== 'https:' && !/^(localhost|127(\.\d+){3}|\[::1\])$/.test(hostname)) throw new Error('DEEPCODE_EMBED_KEY is sent only over https or to this computer');
   const key = (t) => createHash('sha256').update(`${cfg.url}\n${cfg.model}\n${t}`).digest('base64');
   const missing = [...new Set(texts)].filter((t) => !vectors.has(key(t)));
   for (let i = 0; i < missing.length; i += 64) {
@@ -209,7 +230,7 @@ const hydeSearch = {
       const wanted = Math.floor(Number(args.top_k ?? 6));
       const k = Number.isFinite(wanted) ? Math.min(20, Math.max(1, wanted)) : 6;
       const { files, chunks, notes } = collect(fs.realpathSync(rt.cwd), inside(rt.cwd, args.path), rt.signal);
-      if (!chunks.length) return { content: 'No readable text files there.', display: 'hyde_search · no text files', ok: true };
+      if (!chunks.length) return { content: `No readable text files there.${notes.secret ? ` Skipped ${notes.secret} files whose name or folder suggests secrets.` : ''}${notes.unreadable ? ` Could NOT read ${notes.unreadable} files or folders.` : ''}`, display: 'hyde_search · no text files', ok: true };
 
       const url = process.env.DEEPCODE_EMBED_URL?.trim();
       const model = process.env.DEEPCODE_EMBED_MODEL?.trim();
@@ -233,7 +254,7 @@ const hydeSearch = {
         const c = chunks[i];
         if (!found.some((f) => f.file === c.file && c.from <= f.to && f.from <= c.to)) found.push(c);
       }
-      const searched = `Searched ${files.length} files (${chunks.length} passages) with ${method}.${notes.large ? ` Skipped ${notes.large} files over 1 MB.` : ''}${notes.more ? ' The project is larger than the search limit, so part of it was NOT searched; narrow "path".' : ''}`;
+      const searched = `Searched ${files.length} files (${chunks.length} passages) with ${method}.${notes.large ? ` Skipped ${notes.large} files over 1 MB.` : ''}${notes.secret ? ` Skipped ${notes.secret} files whose name or folder suggests secrets.` : ''}${notes.unreadable ? ` Could NOT read ${notes.unreadable} files or folders.` : ''}${notes.more ? ' The project is larger than the search limit, so part of it was NOT searched; narrow "path".' : ''}`;
       if (!found.length) return { content: `Nothing similar found. ${searched}`, display: 'hyde_search · 0 passages', ok: true };
       const body = found.map((c, n) => `[${n + 1}] ${c.file}:${c.from}-${c.to}\n${c.text}`).join('\n\n');
       return {
@@ -288,7 +309,10 @@ class Index:
 
     def __init__(self, folder: Path = DOCS):
         self.passages: list[str] = []
+        inside = folder.resolve()
         for file in sorted(folder.rglob("*")):
+            if not file.resolve().is_relative_to(inside):
+                continue  # a link that leads out of the folder
             if file.is_file() and file.suffix.lower() in {".md", ".txt", ".rst"}:
                 for part in re.split(r"\\n\\s*\\n", file.read_text(encoding="utf-8", errors="replace")):
                     if part.strip():
