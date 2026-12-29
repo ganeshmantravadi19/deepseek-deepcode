@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "deepseek-deepcode"
 version = "1.0.1"
-description = "Python SDK for deepcode — the DeepSeek terminal coding agent. Bundles the zero-dependency Node 24 CLI."
+description = "Python SDK for deepcode — the DeepSeek terminal coding agent. Bundles the zero-dependency Node CLI."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

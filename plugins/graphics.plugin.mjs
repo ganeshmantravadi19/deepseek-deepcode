@@ -3,7 +3,7 @@
  *   svg_chart   — clean, accessible SVG charts (bar, line, area, pie, donut, scatter, sparkline)
  *   ascii_chart — terminal-friendly bar / line / sparkline charts
  *   skill chart-craft — how to pick and style a chart
- * Zero dependencies. Pure ESM for Node 24.
+ * Zero dependencies. Pure ESM for Node 22.18+.
  */
 import fs from 'node:fs';
 import path from 'node:path';

@@ -1,7 +1,7 @@
 """deepseek-deepcode — Python SDK for deepcode, the DeepSeek terminal coding agent.
 
-The package bundles the zero-dependency Node 24 CLI and drives it in one-shot
-JSON mode. All you need besides this package and Node 24 is DEEPSEEK_API_KEY in
+The package bundles the zero-dependency Node CLI and drives it in one-shot
+JSON mode. All you need besides this package and Node 22.18+ is DEEPSEEK_API_KEY in
 your environment (or passed to :class:`DeepCode`).
 
     from deepseek_deepcode import DeepCode

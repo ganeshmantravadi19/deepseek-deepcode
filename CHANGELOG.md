@@ -2,6 +2,14 @@
 
 All notable changes to `deepseek-deepcode` are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Node 22.18 and later are supported, for the CLI and the Python SDK. Before, Node 24 was required.
+
+### Fixed
+- The README said that `run_command` is confined to the working directory. It starts there, but an approved command runs with your permissions.
+
 ## [1.0.1] — 2026-12-24
 
 Security and reliability release. Everyone should update.

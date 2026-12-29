@@ -125,6 +125,18 @@ class FakeCliTests(unittest.TestCase):
         with self.assertRaises(DeepCodeError):
             DeepCode(cwd=str(self.dir), cli=str(self.silent_cli)).run("x")
 
+    def test_old_node_is_explained(self) -> None:
+        dc = DeepCode(cwd=str(self.dir), cli=str(self.silent_cli))
+        for version, old in [
+            ("v20.19.0", True), ("v22.17.1", True), ("v22.18.0", False), ("v22.24.0", False),
+            ("v23.5.0", True), ("v23.6.0", False), ("v24.0.0", False),
+        ]:
+            with mock.patch("deepseek_deepcode.client.subprocess.run", return_value=mock.Mock(stdout=version + "\n")):
+                message = dc._too_old()
+            self.assertEqual(bool(message), old, version)
+            if old:
+                self.assertIn("22.18", message)
+
     def test_missing_cli_and_empty_prompt(self) -> None:
         with self.assertRaises(DeepCodeNotFoundError):
             DeepCode(cwd=str(self.dir), cli=str(self.dir / "nope.mjs"))

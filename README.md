@@ -3,7 +3,7 @@
 A terminal coding agent powered by DeepSeek. It reads your code, edits files and runs commands, and asks before it writes a file or runs a shell command.
 
 ```bash
-npm install -g deepseek-deepcode             # needs Node 24 or newer
+npm install -g deepseek-deepcode             # needs Node 22.18 or newer
 export DEEPSEEK_API_KEY=sk-...               # PowerShell: $env:DEEPSEEK_API_KEY = "sk-..."
 deepcode                                     # run it inside your project
 ```
@@ -30,7 +30,7 @@ deepcode --version
 
 The npm package is `deepseek-deepcode` (the `deepcode` name on npm is taken by an unrelated package) and it installs the **`deepcode`** command. The Python SDK is also `deepseek-deepcode` on PyPI and bundles the same CLI.
 
-Requires **Node 24+**. Check with `node --version`; if yours is older, get a current one from [nodejs.org](https://nodejs.org/) or your version manager (for example `nvm install 24`).
+Requires **Node 22.18 or newer** (Node 24 also works). Check with `node --version`; if yours is older, get a current one from [nodejs.org](https://nodejs.org/) or your version manager (for example `nvm install 24`).
 
 Then, in any project:
 
@@ -213,7 +213,7 @@ Rules and behaviour:
 
 ## Python SDK — `deepseek-deepcode` (PyPI-installable)
 
-`sdk/python/` packages the SDK together with the Node CLI (`node/`), so `pip install deepseek-deepcode` is all you need (plus Node 24 and `DEEPSEEK_API_KEY`):
+`sdk/python/` packages the SDK together with the Node CLI (`node/`), so `pip install deepseek-deepcode` is all you need (plus Node 22.18+ and `DEEPSEEK_API_KEY`):
 
 ```python
 from deepseek_deepcode import DeepCode
