@@ -46,6 +46,7 @@ test('config: a model on this computer needs no key, does not get the real one, 
   for (const u of ['http://ollama.localhost:1/v1', 'http://localhost.:1/v1', 'http://[::1]:1/v1']) assert.equal(loadConfig({ ...LOCAL, DEEPCODE_API_URL: u, DEEPSEEK_API_KEY: 'sk-real' }).apiKey, 'local');
   assert.deepEqual(c.toolsets, ['core']);
   assert.equal(loadConfig({ DEEPCODE_SMALL_MODEL: '1' }).thinking, 'disabled');
+  assert.equal(loadConfig({ DEEPCODE_THINKING: 'check' }).thinking, 'enabled');
 });
 
 test('small mode: sends six tools, a short prompt with the file list, temperature 0 and no thinking', async (t) => {
@@ -131,7 +132,7 @@ test('small mode: warns when an edit breaks a file or drops an export, and names
   assert.match(await after({ path: 'a.mjs', content: 'export function one() {\nexport const two = 2;\n}\n' }), /syntax error now/);
   assert.match(await after({ path: 'c.json', content: '{ "x": 1, }' }), /not valid JSON/);
   const gone = await after({ path: 'a.mjs', content: 'const one = () => 1;\nexport { one as uno };\nexport const two = 2;\n' });
-  assert.match(gone, /no longer exports one\.[^]*must be changed too: use\.mjs/);
+  assert.match(gone, /no longer exports one\.[^]*do not put it back[^]*must be changed too: use\.mjs/);
   assert.doesNotMatch(gone, /syntax error/);
   assert.doesNotMatch(await after({ path: 'a.mjs', content: 'const one = () => 1;\nexport { one };\nexport const two = 3;\n' }), /WARNING/);
   assert.doesNotMatch(await after({ path: 'a.mjs', content: 'broken {' }, { DEEPSEEK_API_KEY: 'k' }), /WARNING/);
@@ -222,7 +223,7 @@ test('small mode: a file name with a line break stays out of the prompt', async 
   assert.doesNotMatch(bodies[0].messages[0].content, /obey/);
 });
 
-test('small mode: thinks only for the final check, and goes on without it when the model cannot', async (t) => {
+test('small mode: with DEEPCODE_THINKING=check, thinks only for the final check, and goes on without it when the model cannot', async (t) => {
   const edit = call('write_file', { path: 'a.txt', content: 'x' });
   const efforts = async (env: Record<string, string>, second?: () => Response): Promise<string[]> => {
     const cwd = project(t, {});
@@ -238,10 +239,12 @@ test('small mode: thinks only for the final check, and goes on without it when t
     assert.equal((await a.runTurn('make a.txt', { approve: async () => ({ type: 'yes' }) })).status, 'done');
     return sent;
   };
-  assert.deepEqual(await efforts({}), ['none', 'none', 'low']);
+  const think = { DEEPCODE_THINKING: 'check' };
+  assert.deepEqual(await efforts({}), ['none', 'none', 'none']);
+  assert.deepEqual(await efforts(think), ['none', 'none', 'low']);
   assert.deepEqual(await efforts({ DEEPCODE_THINKING: 'disabled' }), ['none', 'none', 'none']);
-  const refused = await efforts({}, () => new Response('{"error":{"message":"\\"m\\" does not support thinking"}}', { status: 400 }));
+  const refused = await efforts(think, () => new Response('{"error":{"message":"\\"m\\" does not support thinking"}}', { status: 400 }));
   assert.equal(refused.at(-1), 'none');
-  const cut = await efforts({}, () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { reasoning: 'hm' }, finish_reason: 'length' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } }));
+  const cut = await efforts(think, () => new Response(`data: ${JSON.stringify({ choices: [{ delta: { reasoning: 'hm' }, finish_reason: 'length' }] })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } }));
   assert.deepEqual(cut, ['none', 'none', 'low', 'none']);
 });

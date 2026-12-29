@@ -98,7 +98,7 @@ export function editWarnings(cwd: string, file: string, before: string): string 
     if (gone.length) {
       const word = new RegExp(`(?<![\\w$])(${gone.map((n) => n.replace(/\$/g, '\\$')).join('|')})(?![\\w$])`);
       const users = projectFiles(cwd, 2000).files.filter((f) => /\.[mc]?[jt]sx?$/i.test(f) && path.resolve(cwd, f) !== path.resolve(file) && word.test(readOrEmpty(path.join(cwd, f)))).slice(0, 10);
-      out.push(`WARNING: the file no longer exports ${gone.join(', ')}. If that was not the task, put it back.${users.length ? ` These files still use it and must be changed too: ${users.join(', ')}` : ''}`);
+      out.push(`WARNING: the file no longer exports ${gone.join(', ')}. If the request moves, renames or removes it, that is right: do not put it back. Otherwise restore it.${users.length ? ` These files still use it and must be changed too: ${users.join(', ')}` : ''}`);
     }
   }
   return out.length ? `\n${out.join('\n')}\n\nThe file is now:\n${after.slice(0, 4000)}` : '';

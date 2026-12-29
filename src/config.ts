@@ -31,7 +31,7 @@ export interface Config {
   local?: boolean;
   /** Short prompt and few tools, for models of a few billion parameters (see small.ts). */
   smallModel?: boolean;
-  /** Small-model mode: think only when checking finished work and after a failed command. */
+  /** Small-model mode with DEEPCODE_THINKING=check: think only when checking finished work and after a failed command. */
   thinkOnCheck?: boolean;
   prices: Prices;
   historyFile: string;
@@ -82,10 +82,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     apiUrl,
     local,
     smallModel,
-    thinkOnCheck: smallModel && local && !env.DEEPCODE_THINKING?.trim(),
+    thinkOnCheck: smallModel && local && env.DEEPCODE_THINKING?.trim() === 'check',
     model: env.DEEPCODE_MODEL?.trim() || 'deepseek-flash',
     // Thinking makes a small local model many times slower, so there it is off unless asked for.
-    thinking: (env.DEEPCODE_THINKING?.trim() || (smallModel ? 'disabled' : 'enabled')) === 'disabled' ? 'disabled' : 'enabled',
+    thinking: (env.DEEPCODE_THINKING?.trim().replace(/^check$/, '') || (smallModel ? 'disabled' : 'enabled')) === 'disabled' ? 'disabled' : 'enabled',
     reasoningEffort: env.DEEPCODE_REASONING_EFFORT?.trim() || 'low',
     maxTokens: Math.max(256, Math.floor(num(env.DEEPCODE_MAX_TOKENS, 16000))),
     maxIterations: Math.max(1, Math.floor(num(env.DEEPCODE_MAX_ITERATIONS, 30))),
