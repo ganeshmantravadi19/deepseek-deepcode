@@ -3,7 +3,7 @@
  *   gpu_status — detect local GPUs (NVIDIA nvidia-smi, AMD rocm-smi, or OS fallback) with memory/utilisation/temperature
  *   gpu_fit    — deterministic GPU memory budget estimate for training/serving a model (weights, gradients, optimizer states, activations)
  *   skill gpu-tuning — practical GPU training guidance (memory math, OOM fixes, throughput, multi-GPU)
- * Zero dependencies. Pure ESM for Node 24.
+ * Zero dependencies. Pure ESM for Node 22.18+.
  */
 import { execFile } from 'node:child_process';
 import { homedir } from 'node:os';

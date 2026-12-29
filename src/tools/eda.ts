@@ -5,6 +5,7 @@ import { loadXls } from '../office/legacy.ts';
 import { loadXlsx, type SheetData } from '../office/xlsx.ts';
 import { loadFile, unlocked } from './documents.ts';
 import { ToolError, type ToolDef } from './types.ts';
+import { decode1252 } from '../cp1252.ts';
 
 export interface Table {
   header: string[];
@@ -69,7 +70,7 @@ function decodeText(buf: Buffer, notes: string[]): string {
     return new TextDecoder('utf-8', { fatal: true }).decode(buf);
   } catch {
     notes.push('the file is not UTF-8; it was read as Windows-1252');
-    return new TextDecoder('windows-1252').decode(buf);
+    return decode1252(buf);
   }
 }
 

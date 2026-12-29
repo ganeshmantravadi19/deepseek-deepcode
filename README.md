@@ -3,7 +3,7 @@
 A terminal coding agent powered by DeepSeek. It reads your code, edits files and runs commands, and asks before it writes a file or runs a shell command.
 
 ```bash
-npm install -g deepseek-deepcode             # needs Node 24 or newer
+npm install -g deepseek-deepcode             # needs Node 22.18 or newer
 export DEEPSEEK_API_KEY=sk-...               # PowerShell: $env:DEEPSEEK_API_KEY = "sk-..."
 deepcode                                     # run it inside your project
 ```
@@ -30,7 +30,7 @@ deepcode --version
 
 The npm package is `deepseek-deepcode` (the `deepcode` name on npm is taken by an unrelated package) and it installs the **`deepcode`** command. The Python SDK is also `deepseek-deepcode` on PyPI and bundles the same CLI.
 
-Requires **Node 24+**. Check with `node --version`; if yours is older, get a current one from [nodejs.org](https://nodejs.org/) or your version manager (for example `nvm install 24`).
+Requires **Node 22.18 or newer** (but not 23.0 to 23.5). Check with `node --version`; if yours is older, get a current one from [nodejs.org](https://nodejs.org/) or your version manager (for example `nvm install 24`).
 
 Then, in any project:
 
@@ -213,7 +213,7 @@ Rules and behaviour:
 
 ## Python SDK — `deepseek-deepcode` (PyPI-installable)
 
-`sdk/python/` packages the SDK together with the Node CLI (`node/`), so `pip install deepseek-deepcode` is all you need (plus Node 24 and `DEEPSEEK_API_KEY`):
+`sdk/python/` packages the SDK together with the Node CLI (`node/`), so `pip install deepseek-deepcode` is all you need (plus Node 22.18+ and `DEEPSEEK_API_KEY`):
 
 ```python
 from deepseek_deepcode import DeepCode
@@ -242,6 +242,7 @@ src/
   ansi.ts         colour/SGR, display width, ANSI-aware wrap/truncate
   tasks.ts        task memory (goal, tasks, request log) + memory-block renderer (goal, checklist, non-committed work)
   gitinfo.ts      git status summary for the Non-committed work section (cached, read-only, never throws)
+  cp1252.ts       Windows-1252 text, decoded the same on every Node version
   proc.ts         finds and runs other programs: PATH lookup outside the project, output capture, stopping process trees
   plugins.ts      plugin discovery, trust,/validation/registration, runtime enable/disable, install/remove
   prompt.ts       system prompt + DEEPCODE.md loader (front matter, @imports, placeholders, AGENTS/CLAUDE/GEMINI fallback)

@@ -1,6 +1,6 @@
 """Client for the deepcode CLI (one-shot JSON mode).
 
-Requires Node 24+ on PATH (or ``node=`` / ``DEEPCODE_NODE``) and ``DEEPSEEK_API_KEY``
+Requires Node 22.18+ on PATH (or ``node=`` / ``DEEPCODE_NODE``) and ``DEEPSEEK_API_KEY``
 in the environment (or ``api_key=``). The CLI itself has zero npm dependencies.
 """
 from __future__ import annotations
@@ -62,7 +62,7 @@ def _find_node(explicit: Optional[str] = None) -> str:
     resolved = shutil.which(node) or (node if Path(node).is_file() else None)
     if not resolved:
         raise DeepCodeNotFoundError(
-            "Node.js 24+ was not found. Install Node 24 (https://nodejs.org) or pass node='/path/to/node'."
+            "Node.js 22.18+ was not found. Install a current Node.js (https://nodejs.org) or pass node='/path/to/node'."
         )
     return resolved
 
@@ -173,10 +173,13 @@ class DeepCode:
         """Explain an old Node.js, which fails on the bundled TypeScript files with a puzzling error."""
         try:
             out = subprocess.run([self.node, "--version"], capture_output=True, text=True, timeout=15).stdout.strip()
-            major = int(out.lstrip("v").split(".")[0])
+            major, minor = (int(part) for part in out.lstrip("v").split(".")[:2])
         except (OSError, ValueError, subprocess.SubprocessError):
             return ""
-        return f"deepcode needs Node.js 24 or newer, but {self.node} is {out}. Install Node 24 (https://nodejs.org) or pass node=." if major < 24 else ""
+        # Node runs TypeScript files by default from 22.18 and, in the 23 line, from 23.6.
+        if (major, minor) >= (22, 18) and not (major == 23 and minor < 6):
+            return ""
+        return f"deepcode needs Node.js 22.18 or newer (not 23.0 to 23.5), but {self.node} is {out}. Install a current Node.js (https://nodejs.org) or pass node=."
 
     @staticmethod
     def _stop(proc: "subprocess.Popen[bytes]") -> None:

@@ -8,6 +8,7 @@ import vm from 'node:vm';
 import { isInside } from '../proc.ts';
 import { summarizeDiff, type DiffSummary } from '../diff.ts';
 import { ToolError, type ToolDef, type ToolPreview, type ToolResult, type ToolRuntime } from './types.ts';
+import { decode1252 } from '../cp1252.ts';
 
 const IGNORED_DIRS = new Set([
   'node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', 'coverage',
@@ -74,7 +75,7 @@ function decodeFile(buf: Buffer): { text: string; encoding: Encoding } | null {
   try {
     return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf), encoding: 'UTF-8' };
   } catch {
-    return { text: new TextDecoder('windows-1252').decode(buf), encoding: 'Windows-1252' };
+    return { text: decode1252(buf), encoding: 'Windows-1252' };
   }
 }
 

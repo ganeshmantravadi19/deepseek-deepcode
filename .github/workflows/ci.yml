@@ -20,6 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        # The oldest supported version ("engines" in package.json) and the current one.
+        node: ["22.18.0", "24"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -34,7 +36,7 @@ jobs:
           mkdir repo && tar -xzf repo.tar.gz -C repo --strip-components=1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "24"
+          node-version: ${{ matrix.node }}
       - name: Check that the versions agree
         working-directory: repo
         run: node scripts/check-version.mjs
@@ -43,3 +45,19 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run check
+      - name: Install the packed CLI and start it
+        working-directory: repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run build
+          npm pack --ignore-scripts
+          npm install --prefix ../installed ./deepseek-deepcode-*.tgz
+          node ../installed/node_modules/deepseek-deepcode/dist/cli.js --version
+      - name: Test the Python SDK
+        working-directory: repo/sdk/python
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/sync_node.py
+          PYTHONPATH=src python -m unittest discover -s tests

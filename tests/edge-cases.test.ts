@@ -24,6 +24,7 @@ import { isPrivateAddress, publicFetch, readText } from '../src/tools/net.ts';
 import { runCommandTool } from '../src/tools/shell.ts';
 import type { ToolDef } from '../src/tools/types.ts';
 import { webFetchTool } from '../src/tools/web.ts';
+import { decode1252, decodeAs } from '../src/cp1252.ts';
 
 function tmp(t: TestContext): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-edge-'));
@@ -312,4 +313,13 @@ test('PDF: form values and comments are shown, and lost content is reported', ()
   const cut = readPdf(pdf(lines.subarray(0, lines.length >> 1), [], ''));
   assert.match(cut.text, /Row 0/);
   assert.match(cut.notes.join(), /page\(s\) 1: the content is damaged/);
+});
+
+test('windows-1252: the euro sign, dashes and curly quotes survive on every Node version', () => {
+  const high = Uint8Array.from({ length: 32 }, (_, i) => 0x80 + i);
+  assert.equal(decode1252(high), '€\x81‚ƒ„…†‡ˆ‰Š‹Œ\x8dŽ\x8f\x90‘’“”•–—˜™š›œ\x9džŸ');
+  assert.equal(decode1252(Buffer.from('caf\xe9 \x805', 'latin1')), 'café €5');
+  for (const label of ['iso-8859-1', 'latin1', 'us-ascii', 'windows-1252']) assert.equal(decodeAs(label, Buffer.from([0x93, 0x41, 0x94])), '“A”');
+  assert.equal(decodeAs('utf-8', Buffer.from('€')), '€');
+  assert.throws(() => decodeAs('no-such-charset', Buffer.from('a')));
 });

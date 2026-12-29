@@ -1,10 +1,10 @@
 # deepseek-deepcode (Python SDK)
 
 Drive **deepcode** — the zero-dependency DeepSeek terminal coding agent — from Python.
-The package bundles the Node 24 CLI (`src/` + `plugins/`), so the only prerequisites are:
+The package bundles the Node CLI (`src/` + `plugins/`), so the only prerequisites are:
 
 - Python 3.9+
-- Node.js 24+ on `PATH` (the CLI is plain TypeScript with zero npm dependencies)
+- Node.js 22.18+ (not 23.0 to 23.5) on `PATH` (the CLI is plain TypeScript with zero npm dependencies)
 - `DEEPSEEK_API_KEY` in the environment (or passed as `api_key=`)
 
 ```bash

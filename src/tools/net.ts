@@ -4,6 +4,7 @@
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import { ToolError } from './types.ts';
+import { decodeAs } from '../cp1252.ts';
 
 export const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
@@ -70,7 +71,7 @@ export async function readText(res: Response, maxBytes = 30_000_000): Promise<st
   const charset = /charset=["']?([\w-]+)/i.exec(res.headers.get('content-type') ?? '')?.[1];
   const buf = Buffer.concat(parts);
   try {
-    return new TextDecoder(charset ?? 'utf-8').decode(buf);
+    return decodeAs(charset ?? 'utf-8', buf);
   } catch {
     return new TextDecoder().decode(buf);
   }
