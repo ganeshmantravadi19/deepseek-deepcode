@@ -6,6 +6,7 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 ### Added
 - Node 22.18 and later are supported, for the CLI and the Python SDK. Before, Node 24 was required.
+- Optional plugin `rag`: HyDE retrieval over project files (`hyde_search`) and a DSPy starter project (`dspy_scaffold`). Install with `deepcode plugins install rag`.
 
 ### Fixed
 - The README said that `run_command` is confined to the working directory. It starts there, but an approved command runs with your permissions.
