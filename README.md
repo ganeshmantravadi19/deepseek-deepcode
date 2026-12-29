@@ -42,7 +42,7 @@ deepcode "explain this repo"                 # interactive, first prompt sent im
 deepcode -p "fix the tests"                  # one-shot: print the final reply, exit
 deepcode -p --json "fix the tests"           # one-shot with a JSON result (scripts / SDKs)
 type notes.txt | deepcode -p "summarise" -   # "-" adds standard input to the prompt
-deepcode plugins install graphics            # optional bundled plugins (also: gpu)
+deepcode plugins install graphics            # optional bundled plugins (also: gpu, rag)
 ```
 
 <details>
@@ -182,6 +182,7 @@ Rules and behaviour:
 
 - **graphics** — `svg_chart` (bar, line, area, pie, donut, scatter, sparkline; accessible standalone SVG with titles, ticks, gridlines, legend, light/dark themes), `ascii_chart` (bar/line/sparkline for terminals), skill `chart-craft`.
 - **gpu** — `gpu_status` (nvidia-smi / rocm-smi / OS fallback), `gpu_fit` (deterministic VRAM estimate for weights + gradients + optimizer + activations with fit verdict and options), skill `gpu-tuning`.
+- **rag** — `hyde_search` (HyDE retrieval: the model writes passages that would answer the question, and the real passages that resemble them come back with file and lines), `dspy_scaffold` (writes a DSPy starter project: a ReAct agent, a HyDE RAG program, evaluation and an optimizer run), skill `dspy-rag`. `hyde_search` matches words (BM25) and sends nothing anywhere. To match by meaning, set `DEEPCODE_EMBED_URL` (an OpenAI-compatible `/v1/embeddings` address, for example a local Ollama), `DEEPCODE_EMBED_MODEL` and, if needed, `DEEPCODE_EMBED_KEY`; the searched text is then sent to that address.
 
 ## Memory & DEEPCODE.md
 
@@ -252,7 +253,7 @@ src/
                   taxonomy.ts, gxp.ts, compliance.ts, review.ts, secaudit.ts, ui-tools.ts, drawio.ts, mermaid.ts,
                   documents.ts, eda.ts, veeva.ts, a2a.ts, cloud.ts, enterprise.ts, ml.ts, deeplearning.ts, net.ts
   office/         Word, Excel and PDF readers and writers (docx, xlsx, legacy .doc/.xls, pdf-*), in-place editing (edit.ts), decryption (cfb.ts), browser PDF + OCR (system.ts)
-plugins/          bundled plugins: graphics.plugin.mjs, gpu.plugin.mjs
+plugins/          bundled plugins: graphics.plugin.mjs, gpu.plugin.mjs, rag.plugin.mjs
 tests/            114 tests (node --test): documents, data, render, diff, task memory + DEEPCODE.md, tools, LLM SSE, agent loop, editor, plugins, safety, e2e CLI
 DEEPCODE.md       the standard reference (deepcode's own instruction file; CLAUDE.md imports it)
 sdk/python/       deepseek-deepcode (pyproject, bundled node CLI, tests)

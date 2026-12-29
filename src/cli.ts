@@ -124,7 +124,7 @@ async function readStdin(): Promise<string> {
 const PLUGINS_HELP = `Usage: deepcode plugins <command>
 
   list                            show installed plugins
-  install <name|file> [--project] add a bundled plugin (graphics, gpu) or a plugin file
+  install <name|file> [--project] add a bundled plugin (graphics, gpu, rag) or a plugin file
   remove <name> [--project]       delete a plugin file (also: uninstall)
   enable <name> | disable <name>  switch a plugin on or off for this folder
   trust                           load the plugins that this project brings, as they are now
