@@ -11,7 +11,7 @@ deepcode                                     # run it inside your project
 Get a key at [platform.deepseek.com](https://platform.deepseek.com/api_keys). There are no npm dependencies to install. [Website](https://ganeshmantravadi19.github.io/deepseek-deepcode/) · [Python SDK](#python-sdk--deepseek-deepcode-pypi-installable) · [Changelog](CHANGELOG.md)
 
 ```
-  ╭─ ◆ deepcode v1.0.1 ────────────────────────────────────────────────╮
+  ╭─ ◆ deepcode v1.1.0 ────────────────────────────────────────────────╮
   │ deepseek-flash · thinking on · DeepSeek                             │
   │ C:\Users\you\project                                                │
   │ asks before writes & shell commands · /help commands · Ctrl+C …    │
@@ -59,8 +59,8 @@ npm install -g .
 npm link                                     # or, for development: symlink the checkout (rebuild after edits)
 
 # Or from a packed tarball
-npm pack                                     # builds dist/ + runs checks (prepack), then makes deepseek-deepcode-1.0.1.tgz
-npm install -g .\deepseek-deepcode-1.0.1.tgz
+npm pack                                     # builds dist/ + runs checks (prepack), then makes deepseek-deepcode-1.1.0.tgz
+npm install -g .\deepseek-deepcode-1.1.0.tgz
 
 # Or let the helper script do it (checks → pack → global install → verify)
 .\install.ps1                                # Windows PowerShell

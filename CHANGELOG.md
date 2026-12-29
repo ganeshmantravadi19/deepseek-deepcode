@@ -4,12 +4,15 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-29
+
 ### Added
 - Node 22.18 and later are supported, for the CLI and the Python SDK. Before, Node 24 was required.
 - Optional plugin `rag`: HyDE retrieval over project files (`hyde_search`) and a DSPy starter project (`dspy_scaffold`). Install with `deepcode plugins install rag`.
 - Models on your computer, for example with Ollama: no API key is needed, and a small-model mode uses a short prompt, few tools, recovers tool calls written as text and warns the model when an edit breaks a JavaScript or JSON file or drops an export. Reading a JavaScript or TypeScript file also shows the files it imports, and changes are checked before the model finishes (`DEEPCODE_THINKING=check` lets it think for that step). `DEEPCODE_SMALL_MODEL` turns it on or off.
 
 ### Fixed
+- The cursor in the input line stood two columns too far left; it is now right after the typed text.
 - The README said that `run_command` is confined to the working directory. It starts there, but an approved command runs with your permissions.
 
 ## [1.0.1] — 2026-12-24
@@ -57,5 +60,6 @@ First stable release of deepcode as the `deepseek-deepcode` package (command: `d
 - `DEEPCODE.md` instruction format with `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` fallback.
 - Python SDK (`deepseek-deepcode` on PyPI) bundling the same CLI.
 
+[1.1.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.1.0
 [1.0.1]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.0.1
 [1.0.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.0.0
