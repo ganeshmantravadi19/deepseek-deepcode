@@ -2,6 +2,7 @@
 import { pipeTable } from './blocks.ts';
 import { readCfb } from './cfb.ts';
 import { isDateFormat, serialToIso, type SheetData } from './xlsx.ts';
+import { decode1252 } from '../cp1252.ts';
 
 export function readDoc(buf: Buffer): { text: string; notes: string[] } {
   const streams = readCfb(buf);
@@ -19,13 +20,12 @@ export function readDoc(buf: Buffer): { text: string; notes: string[] } {
   if (clx[p] !== 2) throw new Error('damaged Word file');
   const plc = clx.subarray(p + 5, p + 5 + clx.readUInt32LE(p + 1));
   const n = (plc.length - 4) / 12;
-  const ansi = new TextDecoder('windows-1252');
   let raw = '';
   for (let i = 0; i < n; i++) {
     const chars = plc.readUInt32LE(4 * (i + 1)) - plc.readUInt32LE(4 * i);
     const fc = plc.readUInt32LE(4 * (n + 1) + 8 * i + 2);
     const at = fc & 0x3fffffff;
-    raw += fc & 0x40000000 ? ansi.decode(doc.subarray(at >> 1, (at >> 1) + chars)) : doc.toString('utf16le', at, at + 2 * chars);
+    raw += fc & 0x40000000 ? decode1252(doc.subarray(at >> 1, (at >> 1) + chars)) : doc.toString('utf16le', at, at + 2 * chars);
   }
   const main = doc.readUInt32LE(0x4c);
   const clean = (s: string): string => {

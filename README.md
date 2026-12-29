@@ -242,6 +242,7 @@ src/
   ansi.ts         colour/SGR, display width, ANSI-aware wrap/truncate
   tasks.ts        task memory (goal, tasks, request log) + memory-block renderer (goal, checklist, non-committed work)
   gitinfo.ts      git status summary for the Non-committed work section (cached, read-only, never throws)
+  cp1252.ts       Windows-1252 text, decoded the same on every Node version
   proc.ts         finds and runs other programs: PATH lookup outside the project, output capture, stopping process trees
   plugins.ts      plugin discovery, trust,/validation/registration, runtime enable/disable, install/remove
   prompt.ts       system prompt + DEEPCODE.md loader (front matter, @imports, placeholders, AGENTS/CLAUDE/GEMINI fallback)
