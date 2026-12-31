@@ -12,6 +12,12 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from .tools import ToolDefinition, ToolResult, child_env
 
+
+def _client_info() -> Dict[str, str]:
+    from . import __version__  # here, because the package imports this module before it sets the version
+
+    return {"name": "deepseek-deepcode-python", "version": __version__}
+
 MCP_PROTOCOL_VERSION = "2024-11-05"
 
 
@@ -276,7 +282,7 @@ class _StdioMcpSession:
         await self.request("initialize", {
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "capabilities": {},
-            "clientInfo": {"name": "deepseek-deepcode-python", "version": "1.0.1"},
+            "clientInfo": _client_info(),
         })
         await self.notify("notifications/initialized")
 
@@ -384,7 +390,7 @@ class _HttpMcpSession:
             "params": {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "deepseek-deepcode-python", "version": "1.0.1"},
+                "clientInfo": _client_info(),
             },
         })
         try:
