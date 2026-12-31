@@ -28,13 +28,13 @@ Implementation: `src/prompt.ts` (`parseInstructionFrontMatter`, `readDeepcodeMd`
 
 ## What this is
 
-`deepcode` is a standalone terminal coding agent powered by DeepSeek: a polished interactive CLI (streamed thinking, live Markdown, coloured diffs, single-key approvals), 67 built-in tools (loaded in groups on demand), a plugin system, persistent task memory, and a Python SDK. It has **zero runtime dependencies** — Node 22.18+ runs the `.ts` sources directly via type stripping (no build step) — and needs only `DEEPSEEK_API_KEY` in the environment. This folder is its own git repo. `sdk/python/` packages the same CLI for PyPI as `deepseek-deepcode`; it is generated from `src/` + `plugins/` by a script (see below). `README.md` is the user-facing reference.
+`deepcode` is a standalone terminal coding agent powered by DeepSeek: a polished interactive CLI (streamed thinking, live Markdown, coloured diffs, single-key approvals), 67 built-in tools (loaded in groups on demand), a plugin system, persistent task memory, and a Python SDK. It has **zero runtime dependencies** — Node 22.18+ runs the `.ts` sources directly via type stripping (no build step) — and needs only `DEEPSEEK_API_KEY` in the environment. This folder is its own git repo. `sdk/python/` packages the same CLI for PyPI as `deepseek-deepcode`; it is generated from `src/` + `plugins/` by a script (see below). `README.md` is the short start page for users; details are in `docs/`.
 
 ## Commands
 
 ```bash
 npm run build                             # tsc -p tsconfig.build.json → dist/*.js (the npm `bin` is dist/cli.js; Node refuses type stripping inside node_modules)
-npm run check; npm pack                   # prepack builds dist/ + runs typecheck + tests, then makes deepseek-deepcode-1.3.0.tgz (files: dist/, plugins/, README, CHANGELOG, DEEPCODE.md, LICENSE)
+npm run check; npm pack                   # prepack builds dist/ + runs typecheck + tests, then makes deepseek-deepcode-1.3.0.tgz (files: dist/, plugins/, README, CHANGELOG, DEEPCODE.md, docs/, LICENSE)
 npm install -g ./deepseek-deepcode-1.3.0.tgz   # global install of the npm package (name deepseek-deepcode; command `deepcode`; `npm` name `deepcode` is taken)
 .\install.ps1  /  ./install.sh               # pack + global install + verify helper scripts
 node src/cli.ts                           # interactive TUI (requires a TTY)
@@ -51,7 +51,7 @@ cd sdk/python && python scripts/sync_node.py && PYTHONPATH=src python -m unittes
 cd sdk/python && python -m pip wheel . --no-deps -w dist   # builds dist/deepseek_deepcode-1.3.0-py3-none-any.whl
 ```
 
-Env vars and flags: `README.md` lists them all. Used most here: `DEEPSEEK_API_KEY` (required, except for a model on this computer), `DEEPCODE_MODEL`, `DEEPCODE_THINKING` (`enabled`|`disabled`|`check`), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000), `DEEPCODE_TOOLSETS` (default `core,plugins`), `DEEPCODE_API_URL`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_HANDOVER` (`0` = never offer), `DEEPCODE_HANDOVER_URL`, `DEEPCODE_MAX_BUDGET_USD`.
+Env vars and flags: `docs/usage.md` lists them all. Used most here: `DEEPSEEK_API_KEY` (required, except for a model on this computer), `DEEPCODE_MODEL`, `DEEPCODE_THINKING` (`enabled`|`disabled`|`check`), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000), `DEEPCODE_TOOLSETS` (default `core,plugins`), `DEEPCODE_API_URL`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_HANDOVER` (`0` = never offer), `DEEPCODE_HANDOVER_URL`, `DEEPCODE_MAX_BUDGET_USD`.
 
 ## Architecture
 
@@ -92,4 +92,4 @@ Env vars and flags: `README.md` lists them all. Used most here: `DEEPSEEK_API_KE
 - **Packaging:** the npm package is `deepseek-deepcode` (`deepcode` is taken there), the command is `deepcode`. `bin` is `dist/cli.js`, compiled by `npm run build`, because Node refuses to strip types under `node_modules`; `src/cli.ts` runs directly only outside it (a checkout, or the Python package). After editing `src/`, rebuild, or a linked or installed `deepcode` stays old. There is no `prepare` hook, so a global install needs no devDependencies.
 - **Releasing:** a pushed `v*` tag publishes to **both npm and PyPI** through Trusted Publishing (`.github/workflows/npm-publish.yml`, `pypi.yml`; no tokens), and a published version number can never be reused. Bump the version everywhere `scripts/check-version.mjs` lists, plus the file names in `README.md`, `sdk/python/README.md` and this file, add a `CHANGELOG.md` entry, merge, then tag. Each workflow tests and builds in one job and publishes from a second job that runs no project code. A manual run on a branch builds and tests without publishing.
 - **GitHub workflows:** `main` only accepts pull requests; `ci.yml` tests them on Linux and Windows. The repository's Actions policy allows only this owner's and GitHub's own actions, so PyPI publishing uses `uv publish` (pinned by hash in `pypi.yml`). Pin every action to a full commit SHA with the version in a comment. Do not use `actions/checkout`: this repo uses git's SHA-256 object format, which checkout cannot fetch, so workflows download the archive of the exact commit. The Python build tools are pinned by hash in `sdk/python/requirements-build.txt`.
-- When adding CLI flags/env vars, plugin fields or tools, update `README.md` (and `sdk/python/README.md` for SDK-visible changes) and re-run `sync_node.py` if `src/` or `plugins/` changed.
+- When adding CLI flags/env vars, plugin fields or tools, update the page in `docs/` (and `sdk/python/README.md` for SDK-visible changes) and re-run `sync_node.py` if `src/` or `plugins/` changed.
