@@ -104,11 +104,19 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           echo "Verifying deepseek-deepcode ${VERSION} is on PyPI..."
           python - "$VERSION" <<'PY'
-          import json, sys, urllib.request
+          import http.client, sys, time, urllib.request
           want = sys.argv[1]
-          with urllib.request.urlopen("https://pypi.org/pypi/deepseek-deepcode/json", timeout=30) as r:
-              data = json.load(r)
-          have = sorted(data.get("releases", {}))
-          assert want in have, f"{want} not on PyPI (have: {have})"
-          print(f"OK: deepseek-deepcode {want} is live on PyPI")
+          url = f"https://pypi.org/pypi/deepseek-deepcode/{want}/json"
+          # PyPI can take a few minutes to show a new version, so try for up to five minutes.
+          end = time.monotonic() + 300
+          while True:
+              try:
+                  with urllib.request.urlopen(url, timeout=15):
+                      print(f"OK: deepseek-deepcode {want} is live on PyPI")
+                      break
+              except (OSError, http.client.HTTPException) as e:  # not found yet, or a lost connection
+                  print(f"Not there yet: {e}", flush=True)
+              if time.monotonic() > end:
+                  sys.exit(f"{want} did not appear on PyPI. The upload may still have worked: look at the project page before publishing again.")
+              time.sleep(15)
           PY
