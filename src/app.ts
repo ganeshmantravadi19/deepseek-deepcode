@@ -20,15 +20,20 @@ import { Terminal, type Key } from './term.ts';
 import { addUsage, costOf, emptyUsage, fmtCost, fmtTokens, totalTokens } from './usage.ts';
 import { ToolError, type ToolResult } from './tools/types.ts';
 import { describePlugin, loadPlugins, pluginAliases, readDisabled, setPluginEnabled, trustProjectPlugins, writeDisabled, type LoadedPlugin } from './plugins.ts';
+import type { RpcBridge } from './rpc.ts';
 
 export interface AppOptions {
   config: Config;
   cwd: string;
   initialPrompt?: string;
-  /** Headless mode: no TTY, no live regions; approvals auto-resolved by config.autoApprove. */
+  /** Headless mode: no TTY, no live regions; approvals auto-resolved by policy / RPC bridge. */
   headless?: boolean;
   /** With headless: print a single JSON result object instead of plain text. */
   json?: boolean;
+  /** With headless: stream newline-delimited JSON (NDJSON) events in real time. */
+  streamJson?: boolean;
+  /** Optional bidirectional stdio RPC bridge (used by Python SDK for callbacks). */
+  rpcBridge?: RpcBridge;
   /** Plugins discovered at startup (already registered in the tool registry). */
   plugins?: LoadedPlugin[];
   pluginErrors?: Array<{ file: string; message: string }>;
@@ -75,6 +80,8 @@ export class App {
   private readonly initialPrompt?: string;
   private readonly headless: boolean;
   private readonly jsonMode: boolean;
+  private readonly streamJson: boolean;
+  private readonly rpcBridge?: RpcBridge;
   private plugins: LoadedPlugin[];
   private pluginErrors: Array<{ file: string; message: string }>;
   private readonly warnings: string[];
@@ -91,6 +98,8 @@ export class App {
     this.initialPrompt = opts.initialPrompt;
     this.headless = !!opts.headless;
     this.jsonMode = !!opts.json;
+    this.streamJson = !!opts.streamJson;
+    this.rpcBridge = opts.rpcBridge;
     this.plugins = opts.plugins ?? [];
     this.pluginErrors = opts.pluginErrors ?? [];
     this.warnings = opts.warnings ?? [];
@@ -731,6 +740,9 @@ export class App {
         term.lines(['  ' + t.yellow(`⚠ stopped after ${limit} model steps without a final answer`)]);
         waitForModel();
       },
+      onBudgetLimit: (costUsd: number, limitUsd: number) => {
+        term.lines(['  ' + t.yellow(`⚠ stopped at ${fmtCost(costUsd)} (max_budget_usd ${fmtCost(limitUsd)} reached)`)]);
+      },
       onCompacted: (dropped: number, tokens: number, trimmedTools: number) => {
         if (phase === 'waiting') {
           stopSpinner();
@@ -776,6 +788,8 @@ export class App {
       // The question has already said why it stopped.
     } else if (outcome.status === 'incomplete') {
       term.lines(['  ' + t.yellow(`⚠ ${outcome.error} The answer above is not complete.`)]);
+    } else if (outcome.status === 'budget_exceeded') {
+      term.lines(['  ' + t.yellow(`⚠ ${outcome.error ?? 'Budget cap reached.'}`)]);
     } else if (outcome.status === 'error') {
       const msg = outcome.error ?? 'Unknown error';
       const hint = /401|authentication|invalid.*key|unauthori[sz]ed/i.test(msg)
@@ -801,40 +815,102 @@ export class App {
     }
   }
 
-  /** Non-interactive single turn (stdin piped or -p/--print): prints only the final response text (or one JSON object). */
+  /** Non-interactive single turn (stdin piped or -p/--print): prints only the final response text (or one JSON object, or NDJSON events with --stream-json). */
   private async runTurnHeadless(prompt: string): Promise<void> {
     const jsonMode = this.jsonMode;
+    const streamJson = this.streamJson;
+    const structured = jsonMode || streamJson;
+    const emit = (event: Record<string, unknown>): void => {
+      if (streamJson) process.stdout.write(JSON.stringify(event) + '\n');
+    };
     let content = '';
+    let currentIteration = 0;
+    let activeTool: { callId: string; name: string } | null = null;
     const toolCalls: Array<{ name: string; arguments: Record<string, unknown> | null; ok: boolean; display?: string; result?: string }> = [];
-    const pending = new Map<string, { name: string; arguments: Record<string, unknown> | null }>();
+    const pending = new Map<string, { name: string; arguments: Record<string, unknown> | null; startedAt: number }>();
     const hooks: TurnHooks = {
+      onReasoningDelta: (d) => {
+        emit({ type: 'thinking_delta', delta: d, iteration: currentIteration, ts: Date.now() });
+      },
       onContentDelta: (d) => {
         content += d;
+        emit({ type: 'text_delta', delta: d, iteration: currentIteration, ts: Date.now() });
       },
       onAssistantMessage: (info) => {
         if (info.content && info.content !== content) content = info.content;
         if (info.toolCalls.length === 0) content = info.content;
+        const stepUsage = addUsage(emptyUsage(), info.usage);
+        emit({
+          type: 'step_complete',
+          iteration: info.iteration,
+          finish_reason: info.finishReason ?? undefined,
+          usage: {
+            prompt_tokens: stepUsage.prompt,
+            completion_tokens: stepUsage.completion,
+            reasoning_tokens: stepUsage.reasoning,
+            cache_hit_tokens: stepUsage.cacheHit,
+            cache_miss_tokens: stepUsage.cacheMiss,
+          },
+          cost_usd: Number(costOf(stepUsage, this.config.prices).toFixed(6)),
+          duration_ms: info.durationMs,
+          ts: Date.now(),
+        });
+        currentIteration = info.iteration + 1;
       },
       approve: async (req) => {
+        if (this.rpcBridge?.approvalEnabled) {
+          return await this.rpcBridge.approve(req);
+        }
         if (this.config.autoApprove) return { type: 'yes' };
-        if (!jsonMode) process.stderr.write(`[skipped ${req.def.name}: approval required and --auto-approve was not given]\n`);
+        if (!structured) process.stderr.write(`[skipped ${req.def.name}: approval required and not allowed by policy]\n`);
         return { type: 'no' };
       },
       onToolCall: (call, def, args) => {
-        pending.set(call.id, { name: def?.name ?? call.function.name, arguments: args });
+        pending.set(call.id, { name: def?.name ?? call.function.name, arguments: args, startedAt: Date.now() });
+      },
+      onToolStart: (call, def, args) => {
+        const name = def.name ?? call.function.name;
+        const rec = pending.get(call.id);
+        if (rec) rec.startedAt = Date.now();
+        else pending.set(call.id, { name, arguments: args, startedAt: Date.now() });
+        activeTool = { callId: call.id, name };
+        emit({ type: 'tool_start', call_id: call.id, name, arguments: args, iteration: Math.max(0, currentIteration - 1), ts: Date.now() });
+      },
+      onOutput: (chunk) => {
+        if (streamJson && activeTool) {
+          emit({ type: 'tool_output', call_id: activeTool.callId, name: activeTool.name, chunk, ts: Date.now() });
+        }
       },
       onToolEnd: (call, def, result, args) => {
         const name = def?.name ?? call.function.name;
+        const rec = pending.get(call.id);
+        const durationMs = rec ? Date.now() - rec.startedAt : 0;
+        const toolArgs = args ?? rec?.arguments ?? null;
+        const resultText = (result.content ?? '').slice(0, 4000);
+        if (activeTool?.callId === call.id) activeTool = null;
         toolCalls.push({
           name,
-          arguments: args ?? pending.get(call.id)?.arguments ?? null,
+          arguments: toolArgs,
           ok: result.ok !== false,
           display: result.display,
-          result: (result.content ?? '').slice(0, 4000),
+          result: resultText,
         });
-        if (!jsonMode) process.stderr.write(visibleText(`  ${name}: ${result.display ?? (result.ok === false ? 'failed' : 'ok')}`).replace(/\s*\n\s*/g, ' ') + '\n');
+        emit({
+          type: 'tool_end',
+          call_id: call.id,
+          name,
+          arguments: toolArgs,
+          ok: result.ok !== false,
+          display: result.display,
+          result: resultText,
+          duration_ms: durationMs,
+          iteration: Math.max(0, currentIteration - 1),
+          ts: Date.now(),
+        });
+        if (!structured) process.stderr.write(visibleText(`  ${name}: ${result.display ?? (result.ok === false ? 'failed' : 'ok')}`).replace(/\s*\n\s*/g, ' ') + '\n');
       },
     };
+    this.rpcBridge?.onCancel(() => this.agent.cancel());
     let interrupts = 0;
     const onInterrupt = (): void => {
       if (++interrupts > 1) process.exit(130);
@@ -849,7 +925,7 @@ export class App {
     process.exitCode = outcome.status === 'done' ? 0 : outcome.status === 'cancelled' ? 130 : 1;
     const usage = this.agent.totalUsage;
     const costUsd = Number(this.agent.costUsd.toFixed(6));
-    if (jsonMode) {
+    if (structured) {
       const payload = {
         status: outcome.status,
         error: outcome.error,
@@ -870,7 +946,11 @@ export class App {
         cost_usd: costUsd,
         model: this.config.model,
       };
-      process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+      if (streamJson) {
+        emit({ type: 'turn_complete', ...payload, ts: Date.now() });
+      } else {
+        process.stdout.write(JSON.stringify(payload, null, 2) + '\n');
+      }
       return;
     }
     const text = (content ?? '').trim();

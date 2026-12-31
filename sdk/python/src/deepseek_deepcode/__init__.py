@@ -1,24 +1,44 @@
-"""deepseek-deepcode — Python SDK for deepcode, the DeepSeek terminal coding agent.
+"""deepseek-deepcode — Python SDK for deepcode, the DeepSeek coding agent.
 
-The package bundles the zero-dependency Node CLI and drives it in one-shot
-JSON mode. All you need besides this package and Node 22.18+ is DEEPSEEK_API_KEY in
-your environment (or passed to :class:`DeepCode`).
-
-    from deepseek_deepcode import DeepCode
-
-    dc = DeepCode(cwd="/path/to/repo")
-    result = dc.run("Fix the failing test in tests/test_math.py", auto_approve=True)
-    print(result.text)
+Drives the bundled CLI when Node.js 22.18+ is there, and otherwise a smaller
+native Python engine (``backend="auto"``, ``"cli"`` or ``"python"``). Supports
+real-time async streaming (``dc.stream()``, ``dc.arun()``), native Python
+tools (``tools=[my_fn]``), MCP servers (``mcp_servers=[...]``), granular
+approval policies (``approve_edits``, ``approve_shell``, ``allowed_commands``,
+``on_approval``), OpenTelemetry spans, and ``max_budget_usd`` cost caps.
 """
 
-from .client import DeepCode, DeepCodeError, DeepCodeNotFoundError, RunResult, bundled_cli_path
+from .client import (
+    DeepCode,
+    DeepCodeBudgetError,
+    DeepCodeError,
+    DeepCodeNotFoundError,
+    RunResult,
+    bundled_binary_path,
+    bundled_cli_path,
+)
+from .engine import StreamEvent
+from .mcp import McpServerConfig
+from .policy import ApprovalPolicy
+from .telemetry import DeepCodeHooks, SpanRecord
+from .tools import ToolDefinition, ToolResult, tool
 
 __version__ = "1.2.0"
 __all__ = [
+    "ApprovalPolicy",
     "DeepCode",
+    "DeepCodeBudgetError",
     "DeepCodeError",
+    "DeepCodeHooks",
     "DeepCodeNotFoundError",
+    "McpServerConfig",
     "RunResult",
+    "SpanRecord",
+    "StreamEvent",
+    "ToolDefinition",
+    "ToolResult",
+    "bundled_binary_path",
     "bundled_cli_path",
+    "tool",
     "__version__",
 ]
