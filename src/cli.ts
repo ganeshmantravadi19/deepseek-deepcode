@@ -10,8 +10,10 @@ import path from 'node:path';
 import { App } from './app.ts';
 import { initColor, setColorEnabled, visibleText } from './ansi.ts';
 import { loadConfig } from './config.ts';
+import { McpManager, type McpServerSpec } from './mcp.ts';
 import { bundledPluginDir, describePlugin, installPlugin, loadPlugins, pluginAliases, readDisabled, removePlugin, trustProjectPlugins, untrustProjectPlugins, writeDisabled } from './plugins.ts';
 import { applyInstructionOverrides } from './prompt.ts';
+import { RpcBridge } from './rpc.ts';
 import { VERSION, errorLines } from './ui.ts';
 
 const HELP = `deepcode ${VERSION} — DeepSeek terminal coding agent
@@ -33,7 +35,18 @@ Options:
   -r, --resume [id]      reopen a conversation by its id or words of its title; without one, choose from a list
   -p, --print            non-interactive single turn
       --json             with --print: emit one JSON object (status, text, tools, edits, usage, cost_usd)
+      --stream-json      with --print: stream newline-delimited JSON (NDJSON) events in real time
   -y, --auto-approve     skip approval prompts for writes/shell commands (dangerous; for scripts/tests)
+      --approve-edits    auto-approve file/document write tools without approving shell commands
+      --no-approve-edits require approval for file/document write tools
+      --approve-shell    auto-approve shell/CLI commands (run_command, cloud_cli, kubectl_cli)
+      --no-approve-shell require approval for shell/CLI commands
+      --allowed-commands <list>  comma-separated or JSON array of safe shell command prefixes (e.g. "pytest,ruff,git diff")
+      --max-budget-usd <n> halt the turn if estimated USD cost reaches this cap
+      --mcp-config <path>  load MCP servers from an mcp.json file (or inline JSON)
+      --trust-mcp        allow project-local mcp.json servers to connect
+      --no-mcp           disable MCP server discovery/connection
+      --rpc-stdio        bidirectional NDJSON stdio RPC mode (for SDK tool & approval callbacks)
   -C, --cwd <dir>        working directory (default: current directory)
   -m, --model <model>    model id (default: deepseek-flash)
       --no-plugins       do not load plugins (tools/skills from ~/.deepcode/plugins and .deepcode/plugins)
@@ -74,7 +87,16 @@ interface CliArgs {
   version: boolean;
   print: boolean;
   json: boolean;
+  streamJson: boolean;
+  rpcStdio: boolean;
   autoApprove: boolean;
+  approveEdits?: boolean;
+  approveShell?: boolean;
+  allowedCommands?: string;
+  maxBudgetUsd?: string;
+  mcpConfig?: string;
+  trustMcp: boolean;
+  noMcp: boolean;
   noColor: boolean;
   noPlugins: boolean;
   stdin: boolean;
@@ -85,17 +107,34 @@ interface CliArgs {
   prompt?: string;
 }
 
-function usageError(message: string, json: boolean): never {
-  if (json) process.stdout.write(JSON.stringify({ status: 'error', error: message }) + '\n');
+function usageError(message: string, json: boolean, streamJson = false): never {
+  if (streamJson) process.stdout.write(JSON.stringify({ type: 'turn_complete', status: 'error', error: message, text: '', tools: [], edits: [], turns: 0, usage: {}, cost_usd: 0 }) + '\n');
+  else if (json) process.stdout.write(JSON.stringify({ status: 'error', error: message }) + '\n');
   else process.stderr.write(`deepcode: ${message} (try --help)\n`);
   process.exit(2);
 }
 
 function parseArgs(argv: string[]): CliArgs {
-  const out: CliArgs = { help: false, version: false, print: false, json: false, autoApprove: false, noColor: false, noPlugins: false, stdin: false, continueLast: false };
+  const out: CliArgs = {
+    help: false,
+    version: false,
+    print: false,
+    json: false,
+    streamJson: false,
+    rpcStdio: false,
+    autoApprove: false,
+    trustMcp: false,
+    noMcp: false,
+    noColor: false,
+    noPlugins: false,
+    stdin: false,
+    continueLast: false,
+  };
   const positional: string[] = [];
+  const hasJson = argv.includes('--json');
+  const hasStreamJson = argv.includes('--stream-json') || argv.includes('--rpc-stdio');
   const valueOf = (option: string, value: string | undefined): string => {
-    if (value === undefined || value === '' || (value.startsWith('-') && value !== '-')) usageError(`${option} needs a value`, argv.includes('--json'));
+    if (value === undefined || value === '' || (value.startsWith('-') && value !== '-')) usageError(`${option} needs a value`, hasJson, hasStreamJson);
     return value;
   };
   for (let i = 0; i < argv.length; i++) {
@@ -111,7 +150,24 @@ function parseArgs(argv: string[]): CliArgs {
     else if (a.startsWith('--resume=')) out.resume = valueOf('--resume', a.slice('--resume='.length));
     else if (a === '-p' || a === '--print') out.print = true;
     else if (a === '--json') out.json = true;
-    else if (a === '--auto-approve' || a === '--yes' || a === '-y') out.autoApprove = true;
+    else if (a === '--stream-json') out.streamJson = true;
+    else if (a === '--rpc-stdio') {
+      out.rpcStdio = true;
+      out.streamJson = true;
+      out.print = true;
+    } else if (a === '--auto-approve' || a === '--yes' || a === '-y') out.autoApprove = true;
+    else if (a === '--approve-edits') out.approveEdits = true;
+    else if (a === '--no-approve-edits') out.approveEdits = false;
+    else if (a === '--approve-shell') out.approveShell = true;
+    else if (a === '--no-approve-shell') out.approveShell = false;
+    else if (a === '--allowed-commands') out.allowedCommands = valueOf(a, argv[++i]);
+    else if (a.startsWith('--allowed-commands=')) out.allowedCommands = valueOf('--allowed-commands', a.slice('--allowed-commands='.length));
+    else if (a === '--max-budget-usd') out.maxBudgetUsd = valueOf(a, argv[++i]);
+    else if (a.startsWith('--max-budget-usd=')) out.maxBudgetUsd = valueOf('--max-budget-usd', a.slice('--max-budget-usd='.length));
+    else if (a === '--mcp-config') out.mcpConfig = valueOf(a, argv[++i]);
+    else if (a.startsWith('--mcp-config=')) out.mcpConfig = valueOf('--mcp-config', a.slice('--mcp-config='.length));
+    else if (a === '--trust-mcp') out.trustMcp = true;
+    else if (a === '--no-mcp') out.noMcp = true;
     else if (a === '--no-color') out.noColor = true;
     else if (a === '--no-plugins') out.noPlugins = true;
     else if (a === '-C' || a === '--cwd') out.cwd = valueOf(a, argv[++i]);
@@ -119,10 +175,10 @@ function parseArgs(argv: string[]): CliArgs {
     else if (a === '-m' || a === '--model') out.model = valueOf(a, argv[++i]);
     else if (a.startsWith('--model=')) out.model = valueOf('--model', a.slice('--model='.length));
     else if (a === '-') out.stdin = true;
-    else if (a.startsWith('-')) usageError(`unknown option ${a}`, argv.includes('--json'));
+    else if (a.startsWith('-')) usageError(`unknown option ${a}`, hasJson, hasStreamJson);
     else positional.push(a);
   }
-  if (out.continueLast && out.resume !== undefined) usageError('use either --continue or --resume', argv.includes('--json'));
+  if (out.continueLast && out.resume !== undefined) usageError('use either --continue or --resume', hasJson, hasStreamJson);
   if (positional.length) out.prompt = positional.join(' ');
   return out;
 }
@@ -241,46 +297,88 @@ async function main(): Promise<void> {
   }
   const stdinTTY = !!process.stdin.isTTY;
   const stdoutTTY = !!process.stdout.isTTY;
-  initColor(!args.noColor && stdoutTTY && !args.json, process.env);
-  if (args.json || args.noColor) setColorEnabled(false);
+  const structured = args.json || args.streamJson;
+  const emitFatal = (error: string, code = 1): void => {
+    if (args.streamJson) {
+      process.stdout.write(JSON.stringify({ type: 'turn_complete', status: 'error', error, text: '', tools: [], edits: [], turns: 0, usage: {}, cost_usd: 0 }) + '\n');
+    } else if (args.json) {
+      process.stdout.write(JSON.stringify({ status: 'error', error }) + '\n');
+    } else {
+      process.stderr.write(`deepcode: ${error}\n`);
+    }
+    process.exitCode = code;
+  };
+  initColor(!args.noColor && stdoutTTY && !structured, process.env);
+  if (structured || args.noColor) setColorEnabled(false);
 
   const cwd = path.resolve(args.cwd ?? process.cwd());
   if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
-    if (args.json) process.stdout.write(JSON.stringify({ status: 'error', error: `working directory not found: ${cwd}` }) + '\n');
-    else process.stderr.write(`deepcode: working directory not found: ${cwd}\n`);
-    process.exitCode = 1;
+    emitFatal(`working directory not found: ${cwd}`, 1);
     return;
   }
 
   const env: NodeJS.ProcessEnv = { ...process.env };
   if (args.model) env.DEEPCODE_MODEL = args.model;
   if (args.autoApprove) env.DEEPCODE_AUTO_APPROVE = '1';
+  if (args.approveEdits !== undefined) env.DEEPCODE_APPROVE_EDITS = args.approveEdits ? '1' : '0';
+  if (args.approveShell !== undefined) env.DEEPCODE_APPROVE_SHELL = args.approveShell ? '1' : '0';
+  if (args.allowedCommands !== undefined) env.DEEPCODE_ALLOWED_COMMANDS = args.allowedCommands;
+  if (args.maxBudgetUsd !== undefined) env.DEEPCODE_MAX_BUDGET_USD = args.maxBudgetUsd;
+  if (args.mcpConfig !== undefined) env.DEEPCODE_MCP_CONFIG = args.mcpConfig;
+  if (args.trustMcp) env.DEEPCODE_TRUST_MCP = '1';
+  if (args.noMcp) env.DEEPCODE_NO_MCP = '1';
   // Front matter in <cwd>/DEEPCODE.md fills in settings not already set by env or flags.
   applyInstructionOverrides(env, cwd);
   const config = loadConfig(env, cwd);
 
   let prompt = args.prompt;
-  const headless = args.print || args.stdin || !stdinTTY || !stdoutTTY;
-  if (headless && (args.stdin || ((prompt === undefined || prompt === '') && !stdinTTY))) {
+  let rpcBridge: RpcBridge | undefined;
+  let extraMcpSpecs: McpServerSpec[] | undefined;
+  const headless = args.print || args.streamJson || args.rpcStdio || args.stdin || !stdinTTY || !stdoutTTY;
+
+  if (args.rpcStdio) {
+    rpcBridge = new RpcBridge();
+    try {
+      const startMsg = await rpcBridge.waitForStart();
+      prompt = startMsg.prompt;
+      if (startMsg.tools?.length) rpcBridge.registerRemoteTools(startMsg.tools);
+      if (startMsg.mcp_servers?.length) extraMcpSpecs = startMsg.mcp_servers;
+      if (startMsg.policy) {
+        if (typeof startMsg.policy.autoApprove === 'boolean') config.autoApprove = startMsg.policy.autoApprove;
+        if (typeof startMsg.policy.approveEdits === 'boolean') config.approveEdits = startMsg.policy.approveEdits;
+        if (typeof startMsg.policy.approveShell === 'boolean') config.approveShell = startMsg.policy.approveShell;
+        if (Array.isArray(startMsg.policy.allowedCommands)) config.allowedCommands = startMsg.policy.allowedCommands;
+      }
+      if (typeof startMsg.max_budget_usd === 'number' && startMsg.max_budget_usd > 0) {
+        config.maxBudgetUsd = startMsg.max_budget_usd;
+      }
+    } catch (e) {
+      rpcBridge.close();
+      emitFatal((e as Error).message, 2);
+      return;
+    }
+  } else if (headless && (args.stdin || ((prompt === undefined || prompt === '') && !stdinTTY))) {
     prompt = [prompt ?? '', await readStdin()].filter((s) => s.trim()).join('\n\n');
   }
 
   if (!config.apiKey) {
+    rpcBridge?.close();
     const msg =
       'DEEPSEEK_API_KEY is not set.\n\n' +
       'PowerShell:   $env:DEEPSEEK_API_KEY = "sk-..."\n' +
       'cmd.exe:      set DEEPSEEK_API_KEY=sk-...\n' +
       'bash / zsh:   export DEEPSEEK_API_KEY=sk-...\n\n' +
       'Create a key at https://platform.deepseek.com/api_keys, make it available in your environment, then run deepcode again.';
-    if (args.json) {
-      process.stdout.write(JSON.stringify({ status: 'error', error: 'DEEPSEEK_API_KEY is not set' }) + '\n');
+    if (structured) {
+      emitFatal('DEEPSEEK_API_KEY is not set', 1);
     } else if (stdoutTTY) {
       setColorEnabled(!args.noColor);
       process.stdout.write(errorLines(msg, 84).map((l) => '  ' + l).join('\n') + '\n');
+      process.exitCode = 1;
     } else {
       process.stderr.write(msg + '\n');
+      process.exitCode = 1;
     }
-    process.exitCode = 1;
     return;
   }
 
@@ -288,7 +386,7 @@ async function main(): Promise<void> {
   const warnings: string[] = [];
   if (!args.noPlugins && env.DEEPCODE_NO_PLUGINS !== '1') {
     pluginResult = await loadPlugins(cwd, { apply: true });
-    if (!args.json) {
+    if (!structured) {
       for (const e of pluginResult.errors) process.stderr.write(visibleText(`deepcode: plugin error in ${e.file}: ${e.message}`) + '\n');
     }
     const waiting = pluginResult.plugins.filter((p) => p.untrusted);
@@ -297,26 +395,59 @@ async function main(): Promise<void> {
     }
   }
 
-  if (headless) {
-    if (!prompt || !prompt.trim()) {
-      const msg = 'No prompt given. Usage: deepcode -p "your prompt" (or pipe text on stdin).\n';
-      if (args.json) process.stdout.write(JSON.stringify({ status: 'error', error: 'No prompt given' }) + '\n');
-      else process.stderr.write(msg);
-      process.exitCode = 2;
-      return;
+  const mcpManager = new McpManager();
+  if (!config.noMcp) {
+    const mcpRes = await mcpManager.connectAll(cwd, {
+      mcpConfig: config.mcpConfig,
+      trustMcp: config.trustMcp,
+      extraSpecs: extraMcpSpecs,
+    });
+    warnings.push(...mcpRes.warnings);
+    for (const err of mcpRes.errors) {
+      warnings.push(`MCP server "${err.server}": ${err.message}`);
+      if (!structured) process.stderr.write(visibleText(`deepcode: MCP error (${err.server}): ${err.message}`) + '\n');
     }
-    const app = new App({ config, cwd, initialPrompt: prompt, headless: true, json: args.json, warnings, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors, continueLast: args.continueLast, resume: args.resume });
-    try {
-      app.checkResume();
-    } catch (e) {
-      usageError((e as Error).message, args.json);
-    }
-    await app.run();
-    return;
   }
 
-  const app = new App({ config, cwd, initialPrompt: prompt, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors, continueLast: args.continueLast, resume: args.resume });
-  await app.run();
+  try {
+    if (headless) {
+      if (!prompt || !prompt.trim()) {
+        if (structured) emitFatal('No prompt given', 2);
+        else {
+          process.stderr.write('No prompt given. Usage: deepcode -p "your prompt" (or pipe text on stdin).\n');
+          process.exitCode = 2;
+        }
+        return;
+      }
+      const app = new App({
+        config,
+        cwd,
+        initialPrompt: prompt,
+        headless: true,
+        json: args.json,
+        streamJson: args.streamJson,
+        rpcBridge,
+        warnings,
+        plugins: pluginResult.plugins,
+        pluginErrors: pluginResult.errors,
+        continueLast: args.continueLast,
+        resume: args.resume,
+      });
+      try {
+        app.checkResume();
+      } catch (e) {
+        usageError((e as Error).message, args.json, args.streamJson);
+      }
+      await app.run();
+      return;
+    }
+
+    const app = new App({ config, cwd, initialPrompt: prompt, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors, continueLast: args.continueLast, resume: args.resume });
+    await app.run();
+  } finally {
+    rpcBridge?.close();
+    await mcpManager.closeAll();
+  }
 }
 
 main().catch((err) => {

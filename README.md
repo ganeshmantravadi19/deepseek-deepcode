@@ -73,7 +73,7 @@ npm install -g .\deepseek-deepcode-1.2.0.tgz
 
 From a checkout without installing: `node src/cli.ts …` works identically. Releases are published by GitHub Actions from a version tag (see `DEEPCODE.md`).
 
-Flags: `-p/--print`, `--json`, `-y/--auto-approve`, `-C/--cwd <dir>`, `-m/--model <id>`, `--no-plugins`, `--no-color`, `-h/--help`, `-v/--version`. Exit codes of one-shot runs: 0 finished, 1 error or unfinished (cut off, step limit), 2 wrong usage, 130 cancelled. The JSON `status` is `done`, `incomplete`, `limit`, `cancelled` or `error`.
+Flags: `-p/--print`, `--json`, `--stream-json`, `--rpc-stdio`, `-y/--auto-approve`, `--approve-edits`, `--no-approve-edits`, `--approve-shell`, `--no-approve-shell`, `--allowed-commands <list>`, `--max-budget-usd <usd>`, `--mcp-config <path>`, `--trust-mcp`, `--no-mcp`, `-C/--cwd <dir>`, `-m/--model <id>`, `--no-plugins`, `--no-color`, `-h/--help`, `-v/--version`. Exit codes of one-shot runs: 0 finished, 1 error or unfinished (cut off, step limit, budget cap), 2 wrong usage, 130 cancelled. The JSON `status` is `done`, `incomplete`, `limit`, `budget_exceeded`, `cancelled` or `error`. `scripts/build-binary.mjs` is an experiment that packs deepcode into one program file; it has not been tested.
 
 Environment: `DEEPSEEK_API_KEY` (required, except for a model on this computer), `DEEPCODE_MODEL` (default `deepseek-flash`), `DEEPCODE_THINKING` (`enabled` default | `disabled`), `DEEPCODE_REASONING_EFFORT` (`low` default | `medium` | `high` | `max`), `DEEPCODE_MAX_TOKENS` (16000), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000 — prompt-token budget before context compaction), `DEEPCODE_TOOLSETS` (comma-separated tool groups to preload; default `core,plugins`, `all` for everything — other groups load on demand via the `load_tools` tool), `DEEPCODE_TIMEOUT` (120 — seconds without any data before a request counts as lost), `DEEPCODE_API_URL`, `DEEPCODE_SMALL_MODEL` (`1` or `0` turns small-model mode on or off; on by default for a model on this computer), `DEEPCODE_SHELL`, `DEEPCODE_BROWSER` (prints PDFs in non-Western scripts), `DEEPCODE_PASS_KEYS` (`1` lets commands and plugins see deepcode's own API keys), `DEEPCODE_ALLOW_PRIVATE_URLS` (`1` lets web tools open local addresses), `DEEPCODE_NO_PLUGINS`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_PRICE_INPUT` / `DEEPCODE_PRICE_CACHE_INPUT` / `DEEPCODE_PRICE_OUTPUT` (USD per 1M tokens for the cost estimate; defaults 0.28 / 0.028 / 0.42), `A2A_API_KEY`. Project instructions come from `DEEPCODE.md` in the working directory (and `~/.deepcode/DEEPCODE.md`) — see "Memory & DEEPCODE.md" below.
 
@@ -239,6 +239,16 @@ Rules and behaviour:
 - **`@import` lines** — a line that is just `@path` includes another file: relative to the importing file, `~/` for home, wildcards like `@docs/*.md`, nested to depth 4, cycle-safe, capped (24k characters per file, 60k in total; cuts are marked). A project's files can import only from inside the project; `~/.deepcode/DEEPCODE.md` from anywhere.
 - **Placeholders and comments** — `{{cwd}}`, `{{home}}`, `{{date}}` are substituted; `<!-- … -->` comments are stripped before the model sees the text.
 - The `deepcode` repository's own reference is `DEEPCODE.md`; its `CLAUDE.md` simply imports `@DEEPCODE.md`.
+
+## Approvals, budget, MCP and traces
+
+- **Approve part of the work:** `--approve-edits` allows file changes but not commands; `--allowed-commands "pytest,git diff"` allows commands that start with these words. A command with `&&`, a pipe, a redirect or a variable always asks. `--no-approve-edits` and `--no-approve-shell` ask even with `--auto-approve`.
+- **Budget:** `--max-budget-usd 0.50` stops a turn once its estimated cost reaches the amount (status `budget_exceeded`). The step that crosses the line is still paid for.
+- **MCP servers:** listed in `~/.deepcode/mcp.json` or a file given with `--mcp-config` (`{"mcpServers": {"name": {"command": "...", "args": []}}}`, or `"url"` for HTTP). A project's own `mcp.json` is ignored until you pass `--trust-mcp`, because it can start programs. `--no-mcp` turns all of them off. Their tools ask first, unless a server you configured yourself marks a tool as read-only.
+- **Events:** `--stream-json` prints one JSON event per line as the work goes on. `--rpc-stdio` also lets the calling program supply tools and answer approvals; the Python SDK uses it.
+- **Traces:** `DEEPCODE_OTEL_FILE` (JSON lines) or `DEEPCODE_OTEL_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` (OTLP) receive OpenTelemetry spans with timings, tokens and cost, but not your prompts. Nothing is sent unless you set one.
+
+Also as environment variables: `DEEPCODE_APPROVE_EDITS`, `DEEPCODE_APPROVE_SHELL`, `DEEPCODE_ALLOWED_COMMANDS`, `DEEPCODE_MAX_BUDGET_USD`, `DEEPCODE_MCP_CONFIG`, `DEEPCODE_TRUST_MCP`, `DEEPCODE_NO_MCP`.
 
 ## Python SDK — `deepseek-deepcode` (PyPI-installable)
 

@@ -4,6 +4,7 @@
  */
 import path from 'node:path';
 import os from 'node:os';
+import { parseAllowedCommands } from './policy.ts';
 
 export interface Prices {
   /** USD per 1M input tokens (cache miss). */
@@ -47,12 +48,44 @@ export interface Config {
   autoApprove: boolean;
   /** Ask also for commands that only look. */
   askAlways: boolean;
+  /** Explicitly allow or require approval for write-kind tools (edit_file, write_file, etc.). */
+  approveEdits?: boolean;
+  /** Explicitly allow or require approval for shell/CLI tools (run_command, cloud_cli, kubectl_cli). */
+  approveShell?: boolean;
+  /** Safe shell command prefixes allowed without interactive confirmation. */
+  allowedCommands: string[];
+  /** Optional USD budget cap per turn/run (DEEPCODE_MAX_BUDGET_USD). */
+  maxBudgetUsd?: number;
+  /** Optional MCP config file path or inline JSON (DEEPCODE_MCP_CONFIG). */
+  mcpConfig?: string;
+  /** Disable MCP server discovery/connection (DEEPCODE_NO_MCP=1). */
+  noMcp: boolean;
+  /** Connect the servers in project-local mcp.json files (DEEPCODE_TRUST_MCP=1). `plugins trust` does not cover them. */
+  trustMcp: boolean;
+  /** Optional OTLP HTTP endpoint for OpenTelemetry spans. */
+  otelEndpoint?: string;
+  /** Optional JSONL file path to append OpenTelemetry spans. */
+  otelFile?: string;
 }
 
 function num(value: string | undefined, fallback: number): number {
   if (value === undefined || value.trim() === '') return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
+}
+
+function posNum(value: string | undefined): number | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function boolOpt(value: string | undefined): boolean | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+  const v = value.trim().toLowerCase();
+  if (v === '1' || v === 'true' || v === 'yes') return true;
+  if (v === '0' || v === 'false' || v === 'no') return false;
+  return undefined;
 }
 
 /** Parse DEEPCODE_TOOLSETS ("core,web,gpu" or "all") into a list; empty means the default. */
@@ -117,6 +150,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     idleTimeoutMs: Math.max(5, num(env.DEEPCODE_TIMEOUT, 120)) * 1000,
     askAlways: env.DEEPCODE_ASK_ALWAYS === '1',
     autoApprove: env.DEEPCODE_AUTO_APPROVE === '1' || env.DEEPCODE_AUTO_APPROVE === 'true',
+    approveEdits: boolOpt(env.DEEPCODE_APPROVE_EDITS),
+    approveShell: boolOpt(env.DEEPCODE_APPROVE_SHELL),
+    allowedCommands: parseAllowedCommands(env.DEEPCODE_ALLOWED_COMMANDS),
+    maxBudgetUsd: posNum(env.DEEPCODE_MAX_BUDGET_USD),
+    mcpConfig: env.DEEPCODE_MCP_CONFIG?.trim() || undefined,
+    noMcp: env.DEEPCODE_NO_MCP === '1' || env.DEEPCODE_NO_MCP === 'true',
+    trustMcp: env.DEEPCODE_TRUST_MCP === '1' || env.DEEPCODE_TRUST_MCP === 'true',
+    otelEndpoint: env.DEEPCODE_OTEL_ENDPOINT?.trim() || env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim() || undefined,
+    otelFile: env.DEEPCODE_OTEL_FILE?.trim() || undefined,
   };
 }
 

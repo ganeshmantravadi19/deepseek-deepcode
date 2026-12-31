@@ -207,6 +207,7 @@ export function applyInstructionOverrides(env: NodeJS.ProcessEnv, cwd: string): 
     reasoning_effort: 'DEEPCODE_REASONING_EFFORT',
     max_tokens: 'DEEPCODE_MAX_TOKENS',
     max_iterations: 'DEEPCODE_MAX_ITERATIONS',
+    max_budget_usd: 'DEEPCODE_MAX_BUDGET_USD',
     context_tokens: 'DEEPCODE_CONTEXT_TOKENS',
   };
   for (const [key, envName] of Object.entries(map)) {
@@ -217,6 +218,7 @@ export function applyInstructionOverrides(env: NodeJS.ProcessEnv, cwd: string): 
     if (key === 'thinking' && value !== 'enabled' && value !== 'disabled') continue;
     if (key === 'reasoning_effort' && !['low', 'medium', 'high', 'max'].includes(value)) continue;
     if (['max_tokens', 'max_iterations', 'context_tokens'].includes(key) && !/^\d+$/.test(value)) continue;
+    if (key === 'max_budget_usd' && (!/^\d+(?:\.\d+)?$/.test(value) || !(Number(value) > 0))) continue;
     env[envName] = value;
     applied.push(`${key} (${envName})`);
   }

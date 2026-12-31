@@ -4,6 +4,15 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 ## [Unreleased]
 
+### Added
+- MCP servers, over standard input or HTTP: `~/.deepcode/mcp.json`, `--mcp-config`, and a project's `mcp.json` with `--trust-mcp`.
+- Finer approvals: `--approve-edits`, `--approve-shell`, their `--no-` forms, and `--allowed-commands`.
+- `--max-budget-usd` stops a turn at an estimated cost (status `budget_exceeded`); also `max_budget_usd` in the front matter of `DEEPCODE.md`.
+- `--stream-json` prints events as they happen; `--rpc-stdio` lets a calling program supply tools and answer approvals.
+- OpenTelemetry spans to a file or an OTLP address, only when one is set.
+- Python SDK: `stream()`, `arun()`, Python functions as tools, MCP servers, approval callbacks, hooks, and a small engine in Python that takes over where no suitable Node.js is installed.
+- `scripts/build-binary.mjs`, an untested experiment that packs deepcode into one program file.
+
 ## [1.2.0] — 2026-12-29
 
 ### Added

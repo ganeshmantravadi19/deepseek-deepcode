@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "deepseek-deepcode"
 version = "1.2.0"
-description = "Python SDK for deepcode — the DeepSeek terminal coding agent. Bundles the zero-dependency Node CLI."
+description = "Python SDK for deepcode — the DeepSeek coding agent with a native Python engine, real-time async streaming, MCP & Python tools, granular approvals, and OTel observability."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -17,6 +17,11 @@ classifiers = [
   "Operating System :: OS Independent",
 ]
 dependencies = []
+
+[project.optional-dependencies]
+native = ["httpx>=0.27", "pydantic>=2.0"]
+otel = ["opentelemetry-api>=1.20", "opentelemetry-sdk>=1.20"]
+all = ["httpx>=0.27", "pydantic>=2.0", "opentelemetry-api>=1.20", "opentelemetry-sdk>=1.20"]
 
 [project.urls]
 Homepage = "https://github.com/ganeshmantravadi19/deepseek-deepcode"
@@ -36,6 +41,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 deepseek_deepcode = [
+  "bin/*",
   "node/package.json",
   "node/src/*.ts",
   "node/src/tools/*.ts",
