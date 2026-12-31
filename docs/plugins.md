@@ -2,7 +2,7 @@
 
 Tools and skills can be loaded like plugins — put files in `~/.deepcode/plugins/` (user) or `<cwd>/.deepcode/plugins/` (project; overrides user scope by plugin name).
 
-A plugin is a program. Plugins that come with a project are therefore **listed but not loaded** until you trust them: look at the files, then run `deepcode plugins trust` in the project (or `/plugins trust`). If a file in that folder changes, or the project is moved, you are asked again; files that a plugin loads from elsewhere in the project are not watched. Tools of project plugins always ask before they run.
+A plugin is a program, and a module plugin can read your API keys. Plugins that come with a project are therefore **listed but not loaded** until you trust them: look at the files, then run `deepcode plugins trust` in the project (or `/plugins trust`). If a file in that folder changes, or the project is moved, you are asked again; files that a plugin loads from elsewhere in the project are not watched. Tools of project plugins always ask before they run.
 
 ```bash
 deepcode plugins list

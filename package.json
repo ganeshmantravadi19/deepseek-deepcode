@@ -30,6 +30,7 @@
     "README.md",
     "CHANGELOG.md",
     "DEEPCODE.md",
+    "docs/",
     "LICENSE"
   ],
   "engines": {

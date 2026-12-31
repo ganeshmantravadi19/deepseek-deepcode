@@ -57,12 +57,12 @@ All are environment variables. Some can also stand in [DEEPCODE.md](memory.md).
 | --- | --- | --- |
 | `DEEPSEEK_API_KEY` | | Your key. Required, except for a model on this computer |
 | `DEEPCODE_MODEL` | `deepseek-flash` | Model |
-| `DEEPCODE_THINKING` | `enabled` | `enabled` or `disabled`; `check` for [local models](local-models.md) |
+| `DEEPCODE_THINKING` | `enabled`; `disabled` in small-model mode | `enabled` or `disabled`; `check` for [local models](local-models.md) |
 | `DEEPCODE_REASONING_EFFORT` | `low` | `low`, `medium`, `high` or `max` |
 | `DEEPCODE_MAX_TOKENS` | 16000 | Longest reply |
 | `DEEPCODE_MAX_ITERATIONS` | 30 | Model steps in one turn |
 | `DEEPCODE_CONTEXT_TOKENS` | 64000 | Prompt size at which older messages are dropped |
-| `DEEPCODE_TOOLSETS` | `core,plugins` | [Tool groups](tools.md) to load at the start; `all` for everything. Others load on demand via the `load_tools` tool |
+| `DEEPCODE_TOOLSETS` | `core,plugins`; `core` in small-model mode | [Tool groups](tools.md) to load at the start; `all` for everything. Others load on demand via the `load_tools` tool |
 | `DEEPCODE_TIMEOUT` | 120 | Seconds without any data before a request counts as lost |
 | `DEEPCODE_API_URL` | DeepSeek | Another address, such as Ollama. `DEEPSEEK_API_URL` works too |
 | `DEEPCODE_SMALL_MODEL` | on for local models | `1` or `0`: small-model mode |
@@ -77,7 +77,7 @@ All are environment variables. Some can also stand in [DEEPCODE.md](memory.md).
 | `DEEPCODE_NO_PLUGINS` | | `1` loads no plugins |
 | `DEEPCODE_SHELL` | `cmd.exe` or `/bin/sh` | Shell for commands |
 | `DEEPCODE_BROWSER` | | Browser that prints PDFs in non-Western scripts |
-| `DEEPCODE_PASS_KEYS` | | `1` lets commands and plugins see deepcode's own API keys |
+| `DEEPCODE_PASS_KEYS` | | `1` gives deepcode's own API keys to commands, command plugins and MCP servers too, see [safety](safety.md) |
 | `DEEPCODE_ALLOW_PRIVATE_URLS` | | `1` lets web tools open local addresses |
 | `DEEPCODE_PRICE_INPUT`, `DEEPCODE_PRICE_CACHE_INPUT`, `DEEPCODE_PRICE_OUTPUT` | 0.28, 0.028, 0.42 | USD per 1M tokens for the cost estimate; 0 for local models |
 | `DEEPCODE_EMBED_URL`, `DEEPCODE_EMBED_MODEL`, `DEEPCODE_EMBED_KEY` | | Search by meaning in the [rag plugin](plugins.md) |

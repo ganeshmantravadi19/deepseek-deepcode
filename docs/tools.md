@@ -16,7 +16,7 @@ Read-only/local tools run automatically; the confirm tools are `edit_file`, `wri
 
 | Area | Tools |
 |---|---|
-| Web | `web_search` (DuckDuckGo HTML/Lite, no key), `web_fetch` (HTML→text, JSON pretty-printed, 40k cap; public addresses only) |
+| Web | `web_search` (DuckDuckGo HTML/Lite, no key), `web_fetch` (HTML→text, JSON pretty-printed, 40k cap; public addresses only, unless `DEEPCODE_ALLOW_PRIVATE_URLS=1`) |
 | Security & review | `code_review`, `security_scan` (secrets redacted, injection sinks, TLS off, weak hashes…), `dep_vuln_scan` (OSV.dev for npm `package.json`/`package-lock.json` + pinned `requirements.txt`), `header_audit` (HTTP security headers + cookie flags) |
 | Documents | `document_read` (Word `.docx`/`.doc` → Markdown, Excel `.xlsx`/`.xls` → tables, PDF → text by page; opens locked files with their password; reads scanned pages with Windows' own OCR, or Tesseract + poppler elsewhere; shows PDF form values and comments; says what it could not show or what is damaged; text in PDF columns comes in the order the file draws it), `document_edit` (changes text in `.docx` and cells in `.xlsx` and keeps images, charts, styles and macros), `document_write` (Markdown → Word or PDF; rows → Excel with real numbers, dates and formulas). No npm dependencies. PDFs in scripts beyond Western European are printed by the installed Edge/Chrome/Chromium (`DEEPCODE_BROWSER` sets the path) |
 | Data | `data_explore` — exploratory data analysis of CSV, TSV, Excel (`.xlsx`, `.xls`) and JSON tables, computed by code over all rows: types, missing values, duplicates, statistics, outliers, distributions, categories, correlations, links with a `target` column, data-quality warnings |
