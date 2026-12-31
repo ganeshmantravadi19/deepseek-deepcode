@@ -4,6 +4,8 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 ## [Unreleased]
 
+## [1.3.0] — 2027-01-01
+
 ### Added
 - MCP servers, over standard input or HTTP: `~/.deepcode/mcp.json`, `--mcp-config`, and a project's `mcp.json` with `--trust-mcp`.
 - Finer approvals: `--approve-edits`, `--approve-shell`, their `--no-` forms, and `--allowed-commands`.
@@ -99,6 +101,7 @@ First stable release of deepcode as the `deepseek-deepcode` package (command: `d
 - `DEEPCODE.md` instruction format with `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` fallback.
 - Python SDK (`deepseek-deepcode` on PyPI) bundling the same CLI.
 
+[1.3.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.3.0
 [1.2.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.2.0
 [1.1.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.1.0
 [1.0.1]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.0.1
