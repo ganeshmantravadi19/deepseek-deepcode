@@ -25,6 +25,7 @@ from deepseek_deepcode import (
     StreamEvent,
     tool,
 )
+import deepseek_deepcode
 from deepseek_deepcode import client as client_module
 from deepseek_deepcode import engine as engine_module
 from deepseek_deepcode.policy import is_command_allowed
@@ -188,6 +189,7 @@ class NativePythonAndStreamingTests(unittest.TestCase):
             "    msg = json.loads(line)\n"
             "    m = msg.get('method')\n"
             "    if m == 'initialize':\n"
+            "        open('client.json', 'w').write(json.dumps(msg['params']['clientInfo']))\n"
             "        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'protocolVersion':'2024-11-05','capabilities':{}}}), flush=True)\n"
             "    elif m == 'tools/list':\n"
             "        print(json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':{'tools':[{'name':'mcp_add','description':'Add two numbers via MCP.','inputSchema':{'type':'object','properties':{'x':{'type':'integer'},'y':{'type':'integer'}}},'annotations':{'readOnlyHint':True}}]}}), flush=True)\n"
@@ -245,6 +247,8 @@ class NativePythonAndStreamingTests(unittest.TestCase):
             self.assertIn('"total": 10', res.text)
             self.assertIn("hi deepcode", res.text)
             self.assertIn("42", res.text)
+            told = json.loads((self.dir / "client.json").read_text(encoding="utf-8"))
+            self.assertEqual(told["version"], deepseek_deepcode.__version__)
             # Verify inferred JSON schema for compute_stats was sent to the model
             sent_tools = {t["function"]["name"]: t["function"] for t in srv.calls[0]["tools"]}
             self.assertEqual(sent_tools["compute_stats"]["parameters"]["properties"]["values"]["type"], "array")
