@@ -23,7 +23,7 @@ from .policy import ApprovalPolicy
 from .telemetry import DeepCodeHooks, SpanRecord
 from .tools import ToolDefinition, ToolResult, tool
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 __all__ = [
     "ApprovalPolicy",
     "DeepCode",
