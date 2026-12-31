@@ -15,7 +15,7 @@ deepcode                                     # run it inside your project
 ```
 
 ```
-  ╭─ ◆ deepcode v1.3.0 ────────────────────────────────────────────────╮
+  ╭─ ◆ deepcode v1.3.1 ────────────────────────────────────────────────╮
   │ deepseek-flash · thinking on · DeepSeek                             │
   │ C:\Users\you\project                                                │
   │ asks before changes & commands · /help commands · Ctrl+C …         │

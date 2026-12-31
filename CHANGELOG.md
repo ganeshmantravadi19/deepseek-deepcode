@@ -4,6 +4,16 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 ## [Unreleased]
 
+## [1.3.1] — 2027-01-01
+
+Documentation only; the program is the same as 1.3.0.
+
+### Changed
+- The README is a short start page. The details have pages of their own in `docs/`, which the npm package now includes, and all settings are in one table.
+
+### Fixed
+- The safety notes said that plugins cannot see your API keys. Module plugins (`.plugin.mjs`, `.js`, `.ts`) run inside deepcode and can read them, so install only plugins you trust.
+
 ## [1.3.0] — 2027-01-01
 
 ### Added
@@ -101,6 +111,7 @@ First stable release of deepcode as the `deepseek-deepcode` package (command: `d
 - `DEEPCODE.md` instruction format with `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` fallback.
 - Python SDK (`deepseek-deepcode` on PyPI) bundling the same CLI.
 
+[1.3.1]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.3.1
 [1.3.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.3.0
 [1.2.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.2.0
 [1.1.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.1.0

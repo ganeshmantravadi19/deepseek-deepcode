@@ -9,7 +9,7 @@ The package bundles the Node CLI (`src/` + `plugins/`). You need:
 
 ```bash
 # from a built wheel (offline)
-pip install dist/deepseek_deepcode-1.3.0-py3-none-any.whl
+pip install dist/deepseek_deepcode-1.3.1-py3-none-any.whl
 
 # or from the package folder in editable mode
 cd deepseek-deepcode/sdk/python && python scripts/sync_node.py && pip install -e .
