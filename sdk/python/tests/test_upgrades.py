@@ -26,6 +26,7 @@ from deepseek_deepcode import (
     tool,
 )
 from deepseek_deepcode import client as client_module
+from deepseek_deepcode import engine as engine_module
 from deepseek_deepcode.policy import is_command_allowed
 from deepseek_deepcode.tools import TaskStore, _PublicOnlyRedirects, build_builtin_tools
 
@@ -52,6 +53,8 @@ class _MockDeepSeekServer:
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 for c in chunks:
+                    if c is None:  # the connection breaks off here
+                        return
                     payload = c if isinstance(c, str) else json.dumps(c)
                     self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
                     self.wfile.flush()
@@ -411,6 +414,26 @@ class NativePythonAndStreamingTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             _PublicOnlyRedirects().redirect_request(mock.Mock(), None, 302, "", {}, "http://127.0.0.1/admin")
+
+    def test_a_reply_that_breaks_off_is_an_error(self) -> None:
+        srv = _MockDeepSeekServer(lambda _body, _no: [{"choices": [{"delta": {"content": "Half an ans"}}]}, None])
+        try:
+            dc = DeepCode(cwd=str(self.dir), backend="python", api_key="sk-test", env={"DEEPCODE_API_URL": srv.url, "DEEPCODE_NO_MCP": "1"})
+            res = dc.run("answer me")
+            self.assertEqual(res.status, "error")
+            self.assertEqual(res.text, "Half an ans")
+        finally:
+            srv.close()
+
+
+class WithoutHttpxTests(NativePythonAndStreamingTests):
+    """The same tests with the standard library alone, which is what a plain install has."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = mock.patch.object(engine_module, "_httpx", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
 
 if __name__ == "__main__":

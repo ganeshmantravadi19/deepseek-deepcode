@@ -205,6 +205,8 @@ async def _iter_sse_lines(
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[Tuple[str, Any]] = asyncio.Queue()
     payload_bytes = json.dumps(body).encode("utf-8")
+    # Ends this one request; abort_event is for the whole turn, which goes on with the next request.
+    closed = threading.Event()
 
     def _worker() -> None:
         req = urllib.request.Request(url, data=payload_bytes, headers=headers, method="POST")
@@ -216,7 +218,7 @@ async def _iter_sse_lines(
             else:
                 opener = urllib.request.build_opener()
             with opener.open(req, timeout=timeout_s) as resp:
-                while not abort_event.is_set():
+                while not (closed.is_set() or abort_event.is_set()):
                     raw_line = resp.readline()
                     if not raw_line:
                         break
@@ -257,7 +259,7 @@ async def _iter_sse_lines(
             else:
                 break
     finally:
-        abort_event.set()
+        closed.set()
 
 
 async def _call_hook(fn: Optional[Callable[..., Any]], *args: Any) -> None:
@@ -484,12 +486,15 @@ class NativePythonEngine:
                         "Accept": "text/event-stream",
                         "Authorization": f"Bearer {resolved_key}",
                     }
+                    saw_end = False
                     try:
                         async for raw_line in _iter_sse_lines(api_url, req_headers, req_body, idle_timeout_s, abort_event):
                             line = raw_line.strip()
                             if not line or not line.startswith("data:"):
                                 continue
                             payload_str = line[5:].strip()
+                            if payload_str == "[DONE]":
+                                saw_end = True
                             if not payload_str or payload_str == "[DONE]":
                                 continue
                             try:
@@ -540,6 +545,8 @@ class NativePythonEngine:
                                         acc["args"] += a_val if isinstance(a_val, str) else json.dumps(a_val)
                             if choice.get("finish_reason"):
                                 finish_reason = str(choice["finish_reason"])
+                        if not saw_end and finish_reason is None:
+                            raise _LlmStreamError("The connection to the DeepSeek API ended before the reply was complete.", retryable=True)
                         break
                     except _LlmStreamError as exc:
                         low = str(exc).lower()
@@ -562,6 +569,7 @@ class NativePythonEngine:
                             await _call_hook(active_hooks.on_event, ev)
                             yield ev
                             return
+                        reasoning_buf.clear()
                         await asyncio.sleep(0.4 * attempt)
 
                 step_ms = int((time.monotonic() - step_t0) * 1000)
