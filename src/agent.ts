@@ -12,6 +12,7 @@ import { gitStatusSummary, type GitStatusSummary } from './gitinfo.ts';
 import { Jobs } from './jobs.ts';
 import { loadHooks, runHooks, type Hook, type HookAnswer, type HookEvent } from './hooks.ts';
 import { onlyLooks } from './readonly.ts';
+import { SENDS_OUT, secretFileIn } from './secrets.ts';
 import type { Conversation } from './sessions.ts';
 import { buildSystemPrompt } from './prompt.ts';
 import { defaultFlags, streamChat, isAbortError, LlmError, type ChatMessage, type ToolCall } from './llm.ts';
@@ -133,6 +134,8 @@ export class Agent {
   turns = 0;
   /** Tools the user chose to always allow for this session ("a"). */
   sessionAllow = new Set<string>();
+  /** A file with passwords or keys has been read: from then on nothing goes out to the web without asking. */
+  private secretRead = false;
   /** What sub_agents of this turn used, for its budget. */
   private exploredUsage: Usage = emptyUsage();
   /** Files changed this session: first-seen content before, latest content after. */
@@ -617,6 +620,7 @@ export class Agent {
     // Files count as changed in this session from before the small model touched them.
     helper.edits = this.edits;
     helper.sessionAllow = this.sessionAllow;
+    helper.secretRead = this.secretRead;
     helper.tasks = this.tasks;
     helper.jobs = this.jobs;
     this.helper = helper;
@@ -656,6 +660,14 @@ export class Agent {
    * Puts files back to an earlier state of this turn. It asks like any other write. Files that someone else changed in the
    * meantime are left alone.
    */
+  /** A tool that runs without asking asks after all when it would show the model a secret file, or reach the web once one has been read. */
+  private guarded(def: ToolDef, args: Record<string, unknown>): ToolDef {
+    if (def.confirm) return def;
+    const secret = secretFileIn(args, this.cwd);
+    const why = secret ? `"${secret}" may hold passwords or keys. What is read goes to the model.` : this.secretRead && SENDS_OUT.has(def.name) ? 'A file that may hold passwords or keys was read in this session, and this sends text to the web.' : '';
+    return why ? { ...def, confirm: true, preview: async () => ({ kind: 'note', title: def.name, body: `${why}\n${JSON.stringify(args)}` }) } : def;
+  }
+
   private get policy(): ApprovalPolicy {
     const { autoApprove, approveEdits, approveShell, allowedCommands } = this.config;
     return { autoApprove, approveEdits, approveShell, allowedCommands };
@@ -1096,7 +1108,7 @@ export class Agent {
             repeats.set(key, (repeats.get(key) ?? 0) + 1);
           };
 
-          const def = getTool(call.function.name);
+          let def = getTool(call.function.name);
           let args: Record<string, unknown> | null = null;
           let parseError: string | undefined;
           try {
@@ -1123,6 +1135,9 @@ export class Agent {
             continue;
           }
 
+          const secret = secretFileIn(args, this.cwd);
+          def = this.guarded(def, args);
+
           // Independent read-only tools run concurrently; everything else runs
           // serially (confirm tools also need approval, one at a time).
           if (def.kind === 'read' && !def.confirm) {
@@ -1137,7 +1152,7 @@ export class Agent {
               } catch (e) {
                 pe = (e as Error).message;
               }
-              if (d && d.kind === 'read' && !d.confirm && !pe && a) {
+              if (d && a && !pe && d.kind === 'read' && !this.guarded(d, a).confirm) {
                 hooks.onToolCall?.(c, d, a, undefined);
                 wave.push({ call: c, def: d, args: a });
                 ci++;
@@ -1241,6 +1256,7 @@ export class Agent {
             recordResult(call, def, args, { content: 'Cancelled by the user.', display: `${def.name} cancelled`, ok: false });
             return finishCancelled(ci + 1);
           }
+          if (secret && result.ok !== false) this.secretRead = true;
           // Nobody was asked, so the screen has not shown the command yet.
           if (looks) result.display = `${String(args.command).trim()} · ${(result.display ?? '').replace(/^run_command\s*(·\s*)?/, '')}`;
           if (def.name === 'run_command' && result.ok === false) thinkNext = true;

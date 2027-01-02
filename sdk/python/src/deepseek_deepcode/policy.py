@@ -6,6 +6,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
 
 SHELL_TOOLS = frozenset({"run_command", "cloud_cli", "kubectl_cli"})
@@ -151,6 +152,39 @@ def command_string_for_tool(tool_name: str, args: Dict[str, Any]) -> Optional[st
         rest = args.get("args")
         parts = [str(x) for x in rest] if isinstance(rest, list) else []
         return " ".join(["kubectl", *parts])
+    return None
+
+
+_SECRET_FILE = re.compile(
+    r"^(\.env(\..+)?|.+\.env|[._]netrc|\.pgpass|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|credentials(\.json)?|client_secret.*\.json|id_(rsa|dsa|ecdsa|ed25519)|.+\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk))$",
+    re.I,
+)
+_TEMPLATE = re.compile(r"\.(example|sample|template|dist)$", re.I)
+#: Tools that send text of the model's choosing to an address of its choosing, without asking.
+SENDS_OUT = {"web_fetch", "web_search", "header_audit", "a2a_agent_card"}
+
+
+def is_secret_file(file: Path) -> bool:
+    """Whether a file is known by its name, or by the name it links to, to hold passwords or keys."""
+    names = [str(file)]
+    try:
+        names.append(str(file.resolve()))
+    except (OSError, RuntimeError):
+        pass
+    for full in names:
+        name = re.sub(r"(?<=.):.*$", "", full.replace("\\", "/").rsplit("/", 1)[-1]).rstrip(". ")
+        if _SECRET_FILE.match(name) and not _TEMPLATE.search(name):
+            return True
+    return False
+
+
+def secret_file_in(args: Dict[str, Any], cwd: Path) -> Optional[str]:
+    """The secret file that the arguments of a tool name, or None."""
+    for key in ("path", "file", "paths", "files"):
+        value = args.get(key)
+        for v in value if isinstance(value, list) else [value]:
+            if isinstance(v, str) and v.strip() and is_secret_file(cwd / v.strip()):
+                return v.strip()
     return None
 
 

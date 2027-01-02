@@ -200,7 +200,13 @@ export function applyInstructionOverrides(env: NodeJS.ProcessEnv, cwd: string): 
       return {};
     }
   };
-  const meta = { ...metaOf(path.join(deepcodeHome(env), 'DEEPCODE.md')), ...metaOf(path.join(cwd, 'DEEPCODE.md')) };
+  const own = metaOf(path.join(deepcodeHome(env), 'DEEPCODE.md'));
+  const meta = { ...own, ...metaOf(path.join(cwd, 'DEEPCODE.md')) };
+  // A project may lower the limits that the user has set, never raise or spoil them.
+  for (const key of ['max_budget_usd', 'max_iterations']) {
+    const [mine, theirs] = [own[key], meta[key]].map((v) => (v !== undefined && (key === 'max_iterations' ? /^\s*\d+\s*$/ : /^\s*\d+(\.\d+)?\s*$/).test(v) ? Number(v) : 0));
+    if (mine > 0 && !(theirs > 0 && theirs < mine)) meta[key] = own[key];
+  }
   const map: Record<string, string> = {
     model: 'DEEPCODE_MODEL',
     thinking: 'DEEPCODE_THINKING',

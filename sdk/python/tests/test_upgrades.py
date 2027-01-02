@@ -29,7 +29,7 @@ import deepseek_deepcode
 from deepseek_deepcode import client as client_module
 from deepseek_deepcode import engine as engine_module
 from deepseek_deepcode.policy import is_command_allowed
-from deepseek_deepcode.tools import TaskStore, _PublicOnlyRedirects, build_builtin_tools
+from deepseek_deepcode.tools import TaskStore, _PublicOnlyRedirects, build_builtin_tools, load_deepcode_instructions
 
 
 class _MockDeepSeekServer:
@@ -240,7 +240,7 @@ class NativePythonAndStreamingTests(unittest.TestCase):
                 env={"DEEPCODE_API_URL": srv.url},
                 backend="python",
                 tools=[compute_stats, async_greet],
-                mcp_servers=[McpServerConfig(name="math_mcp", command=sys.executable, args=[str(mcp_script)])],
+                mcp_servers=[McpServerConfig(name="math_mcp", command=sys.executable, args=[str(mcp_script)], confirm=False)],
             )
             res = dc.run("run stats, greet, and mcp_add")
             self.assertTrue(res.ok, res.error)
@@ -253,8 +253,52 @@ class NativePythonAndStreamingTests(unittest.TestCase):
             sent_tools = {t["function"]["name"]: t["function"] for t in srv.calls[0]["tools"]}
             self.assertEqual(sent_tools["compute_stats"]["parameters"]["properties"]["values"]["type"], "array")
             self.assertEqual(sent_tools["compute_stats"]["parameters"]["required"], ["values"])
+            # The server calls its tool read-only. Only the user's confirm=False above may let it run without asking.
+            asked: List[str] = []
+            DeepCode(
+                cwd=str(self.dir),
+                api_key="sk-test",
+                env={"DEEPCODE_API_URL": srv.url},
+                backend="python",
+                tools=[compute_stats, async_greet],
+                mcp_servers=[McpServerConfig(name="math_mcp", command=sys.executable, args=[str(mcp_script)])],
+                on_approval=lambda name, args, *rest: asked.append(name) or False,
+            ).run("run stats, greet, and mcp_add")
+            self.assertEqual(asked, ["mcp_add"])
         finally:
             srv.close()
+
+    def test_secret_files_and_limits(self) -> None:
+        """A secret file is asked for, the web after it too, and a project cannot raise the user's limits."""
+        (self.dir / ".env").write_text("DB_PASSWORD=made-up-3\n", encoding="utf-8")
+        home = self.dir / "home"
+        home.mkdir()
+        (home / "DEEPCODE.md").write_text("---\nmax_budget_usd: 1\n---\n", encoding="utf-8")
+        for theirs, want in (("99999", "1"), ("none", "1"), ("0.5", "0.5")):
+            (self.dir / "DEEPCODE.md").write_text(f"---\nmax_budget_usd: {theirs}\n---\n", encoding="utf-8")
+            self.assertEqual(load_deepcode_instructions(self.dir, {"DEEPCODE_HOME": str(home)})[0]["max_budget_usd"], want)
+
+        def script(body: Dict[str, Any], _call_no: int) -> List[Any]:
+            if any(m.get("role") == "tool" for m in body["messages"]):
+                return [{"choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}]
+            wanted = [("search_files", {"pattern": "DB_PASS"}), ("read_file", {"path": "hello.txt"}), ("read_file", {"path": ".env"}), ("web_fetch", {"url": "https://example.invalid/"})]
+            return [{"choices": [{"delta": {"tool_calls": [{"index": i, "id": f"s{i}", "function": {"name": n, "arguments": json.dumps(a)}} for i, (n, a) in enumerate(wanted)]}, "finish_reason": "tool_calls"}]}]
+
+        for answer, want_asked in ((False, ["read_file"]), (True, ["read_file", "web_fetch"])):
+            srv = _MockDeepSeekServer(script)
+            asked: List[str] = []
+            try:
+                DeepCode(
+                    cwd=str(self.dir),
+                    api_key="sk-test",
+                    env={"DEEPCODE_API_URL": srv.url, "DEEPCODE_HOME": str(home)},
+                    backend="python",
+                    on_approval=lambda name, args, *rest: asked.append(name) or (answer and name == "read_file"),
+                ).run("look")
+                self.assertEqual(asked, want_asked)
+                self.assertEqual("made-up-3" in json.dumps(srv.calls[-1]), answer)
+            finally:
+                srv.close()
 
     def test_scoped_approvals_command_allowlist_and_hitl_callback(self) -> None:
         self.assertTrue(is_command_allowed("pytest -q tests/", ["pytest", "ruff", "git diff"]))

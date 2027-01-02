@@ -53,6 +53,11 @@ interface McpConnection {
 const MCP_PROTOCOL_VERSION = '2024-11-05';
 const DEFAULT_MCP_TIMEOUT_MS = 30_000;
 
+/** MCP servers cannot grant their own tools permission to run without approval. */
+export function mcpToolNeedsConfirmation(spec: McpServerSpec): boolean {
+  return spec.scope === 'project' || spec.confirm !== false;
+}
+
 function sanitizeToolName(serverName: string, rawName: string): string {
   const clean = (s: string): string =>
     s
@@ -533,14 +538,7 @@ export class McpManager {
         const defs: ToolDef[] = [];
         for (const rt of remoteTools) {
           const toolName = sanitizeToolName(spec.name, rt.name);
-          const isProject = spec.scope === 'project';
-          const confirm = isProject
-            ? true
-            : spec.confirm !== undefined
-              ? spec.confirm
-              : rt.annotations?.readOnlyHint === true
-                ? false
-                : true;
+          const confirm = mcpToolNeedsConfirmation(spec);
           const desc = (rt.description?.trim() || `MCP tool ${rt.name} from server ${spec.name}.`);
           const description = desc.length >= 10 ? desc : `${desc} (MCP server ${spec.name})`;
           const parameters =

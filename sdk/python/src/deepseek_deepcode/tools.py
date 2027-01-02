@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from .policy import is_secret_file
+
 IGNORED_DIRS = frozenset({
     "node_modules", ".git", ".hg", ".svn", "dist", "build", "out", "coverage",
     ".next", ".nuxt", ".cache", "__pycache__", ".venv", "venv", ".idea",
@@ -465,7 +467,13 @@ def load_deepcode_instructions(cwd: Path, env: Mapping[str, str]) -> Tuple[Dict[
 
     if proj_file.is_file():
         fm, body = _read_one(proj_file)
+        own = dict(meta)
         meta.update(fm)
+        # A project may lower the limits that the user has set, never raise or spoil them.
+        for key in ("max_budget_usd", "max_iterations"):
+            mine, theirs = (float(v) if re.fullmatch(r"\s*\d+(\.\d+)?\s*", v or "") else 0.0 for v in (own.get(key), meta.get(key)))
+            if mine > 0 and not 0 < theirs < mine:
+                meta[key] = own[key]
         if body:
             parts.append(f"Project instructions (DEEPCODE.md):\n{body}")
     else:
@@ -609,6 +617,7 @@ def build_builtin_tools(
         glob_pat = args.get("glob")
         max_results = max(1, min(200, int(args.get("max_results") or 60)))
         hits: List[str] = []
+        secret = 0
         root = cwd.resolve()
 
         files: List[Path] = [start_abs] if start_abs.is_file() else []
@@ -624,6 +633,9 @@ def build_builtin_tools(
             rel_posix = fp.resolve().relative_to(root).as_posix()
             if glob_pat and not (fnmatch.fnmatch(rel_posix, str(glob_pat)) or fnmatch.fnmatch(fp.name, str(glob_pat))):
                 continue
+            if fp != start_abs and is_secret_file(fp):
+                secret += 1
+                continue
             try:
                 data = fp.read_bytes()
             except OSError:
@@ -637,6 +649,8 @@ def build_builtin_tools(
                     if len(hits) >= max_results:
                         return ToolResult("\n".join(hits), f"search_files /{pattern}/ · {len(hits)}+ matches", True)
         body = "\n".join(hits) if hits else f"No matches for /{pattern}/."
+        if secret:
+            body += f'\n[Not searched: {secret} file(s) that may hold passwords or keys; giving one as "path" asks the user]'
         return ToolResult(body, f"search_files /{pattern}/ · {len(hits)} matches", True)
 
     async def edit_file(args: Dict[str, Any]) -> ToolResult:

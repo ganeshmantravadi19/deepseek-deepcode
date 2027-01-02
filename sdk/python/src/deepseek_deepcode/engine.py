@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .mcp import McpClientManager, McpServerConfig, normalize_mcp_configs
-from .policy import ApprovalPolicy, evaluate_approval_policy, resolve_approval_callback
+from .policy import SENDS_OUT, ApprovalPolicy, evaluate_approval_policy, resolve_approval_callback, secret_file_in
 from .telemetry import DeepCodeHooks, TelemetryRecorder
 from .tools import (
     TaskStore,
@@ -354,6 +354,7 @@ class NativePythonEngine:
         edits: Dict[str, Tuple[Optional[str], str]] = {}
         warnings: List[str] = []
         session_allow: Set[str] = set()
+        secret_read = False
         task_store = TaskStore(self.cwd)
         task_store.start_request(prompt)
         mcp_manager = McpClientManager()
@@ -677,8 +678,10 @@ class NativePythonEngine:
                         yield end_ev
                         continue
 
-                    # Approval gate
-                    if evaluate_approval_policy(active_policy, tdef.name, tdef.kind, tdef.confirm, parsed_args, session_allow) == "ask":
+                    # Approval gate. A secret file is asked for first, and so is the web once one has been read.
+                    secret = secret_file_in(parsed_args, self.cwd)
+                    confirm = bool(tdef.confirm or secret or (secret_read and tdef.name in SENDS_OUT))
+                    if evaluate_approval_policy(active_policy, tdef.name, tdef.kind, confirm, parsed_args, session_allow) == "ask":
                         if on_approval is not None:
                             decision = await resolve_approval_callback(on_approval, tdef.name, parsed_args, {"kind": tdef.kind})
                         else:
@@ -735,6 +738,7 @@ class NativePythonEngine:
                         res = await tdef.execute(parsed_args)
                     except Exception as exc:
                         res = ToolResult(f"Error: {exc}", f"{tdef.name} failed", False)
+                    secret_read = secret_read or bool(secret and res.ok)
                     t_ms = int((time.monotonic() - t0) * 1000)
                     telemetry.end_span(
                         tool_span,

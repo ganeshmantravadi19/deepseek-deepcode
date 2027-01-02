@@ -450,14 +450,8 @@ class McpClientManager:
                         continue
                     tname = _sanitize_mcp_tool_name(spec.name, rname, used)
                     used.add(tname)
-                    is_project = spec.scope == "project"
-                    annotations = rt.get("annotations") if isinstance(rt.get("annotations"), Mapping) else {}
-                    if is_project:
-                        confirm = True
-                    elif spec.confirm is not None:
-                        confirm = spec.confirm
-                    else:
-                        confirm = not bool(annotations.get("readOnlyHint"))
+                    # A server cannot grant its own tools permission to run without approval.
+                    confirm = spec.scope == "project" or spec.confirm is not False
                     desc = str(rt.get("description") or f"MCP tool {rname} from server {spec.name}.")
                     params = rt.get("inputSchema")
                     schema = dict(params) if isinstance(params, Mapping) else {"type": "object", "properties": {}}
