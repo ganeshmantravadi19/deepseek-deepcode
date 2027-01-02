@@ -121,7 +121,7 @@ test('agent: a new request that would not fit drops the large turn before it', a
   const cwd = tmp(t);
   const big = 'word '.repeat(20_000);
   const s = server(() => reply([text(big, 'stop'), { choices: [], usage: { prompt_tokens: 30_000, completion_tokens: 1 } }]), () => reply([text('ok', 'stop')]));
-  const agent = agentWith(cwd, s.fetchImpl, { DEEPCODE_CONTEXT_TOKENS: '5000' });
+  const agent = agentWith(cwd, s.fetchImpl, { DEEPCODE_CONTEXT_TOKENS: '5000', DEEPCODE_AUTO_COMPACT: 'drop' });
   await agent.runTurn('first');
   await agent.runTurn('second');
   await agent.runTurn('third');

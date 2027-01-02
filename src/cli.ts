@@ -11,6 +11,7 @@ import { App } from './app.ts';
 import { initColor, setColorEnabled, visibleText } from './ansi.ts';
 import { loadConfig } from './config.ts';
 import { McpManager, type McpServerSpec } from './mcp.ts';
+import { serveMcp } from './mcp-server.ts';
 import { bundledPluginDir, describePlugin, installPlugin, loadPlugins, pluginAliases, readDisabled, removePlugin, trustProjectPlugins, untrustProjectPlugins, writeDisabled } from './plugins.ts';
 import { applyInstructionOverrides } from './prompt.ts';
 import { RpcBridge } from './rpc.ts';
@@ -27,6 +28,10 @@ Usage:
   deepcode --continue          go on with the last conversation in this folder
   deepcode --resume            choose an earlier conversation of this folder
   deepcode -p --json "prompt"  one-shot with a JSON result (for scripts and SDKs)
+  deepcode mcp-serve [options] work for another agent: an MCP server on stdin/stdout. Claude Code:
+                               claude mcp add deepcode -- deepcode mcp-serve   (Windows: … -- cmd /c deepcode mcp-serve)
+                               Antigravity: agy mcp add deepcode deepcode mcp-serve
+                               It only reads unless you add --approve-edits or --allowed-commands
   deepcode plugins <cmd>       list | install <name|file> [--project] | remove <name> [--project] | enable <name> |
                                disable <name> | trust | untrust   (trust: load the plugins this project brings)
 
@@ -63,7 +68,8 @@ Environment:
   DEEPCODE_REASONING_EFFORT low (default) | medium | high | max
   DEEPCODE_MAX_TOKENS       default 16000
   DEEPCODE_MAX_ITERATIONS   default 30
-  DEEPCODE_CONTEXT_TOKENS   prompt size at which older messages are dropped (default 64000)
+  DEEPCODE_CONTEXT_TOKENS   prompt size at which older messages are compacted (default 64000)
+  DEEPCODE_AUTO_COMPACT     summary (default), drop or off: what happens at that size
   DEEPCODE_TOOLSETS         tool groups to load at the start (default core,plugins; "all" for every group)
   DEEPCODE_TIMEOUT          seconds without any data before a request counts as lost (default 120)
   DEEPCODE_API_URL          default https://api.deepseek.com/chat/completions; for Ollama http://localhost:11434/v1/chat/completions (no key needed)
@@ -286,7 +292,8 @@ async function main(): Promise<void> {
     }
     return;
   }
-  const args = parseArgs(rawArgs);
+  const serve = rawArgs[0] === 'mcp-serve';
+  const args = parseArgs(serve ? rawArgs.slice(1) : rawArgs);
   if (args.help) {
     process.stdout.write(HELP);
     return;
@@ -334,7 +341,7 @@ async function main(): Promise<void> {
   let prompt = args.prompt;
   let rpcBridge: RpcBridge | undefined;
   let extraMcpSpecs: McpServerSpec[] | undefined;
-  const headless = args.print || args.streamJson || args.rpcStdio || args.stdin || !stdinTTY || !stdoutTTY;
+  const headless = serve || args.print || args.streamJson || args.rpcStdio || args.stdin || !stdinTTY || !stdoutTTY;
 
   if (args.rpcStdio) {
     rpcBridge = new RpcBridge();
@@ -357,7 +364,7 @@ async function main(): Promise<void> {
       emitFatal((e as Error).message, 2);
       return;
     }
-  } else if (headless && (args.stdin || ((prompt === undefined || prompt === '') && !stdinTTY))) {
+  } else if (!serve && headless && (args.stdin || ((prompt === undefined || prompt === '') && !stdinTTY))) {
     prompt = [prompt ?? '', await readStdin()].filter((s) => s.trim()).join('\n\n');
   }
 
@@ -410,6 +417,11 @@ async function main(): Promise<void> {
   }
 
   try {
+    if (serve) {
+      for (const w of warnings) process.stderr.write(visibleText(`deepcode: ${w}`) + '\n');
+      await serveMcp(config, cwd, process.stdin, process.stdout);
+      return;
+    }
     if (headless) {
       if (!prompt || !prompt.trim()) {
         if (structured) emitFatal('No prompt given', 2);
@@ -442,7 +454,7 @@ async function main(): Promise<void> {
       return;
     }
 
-    const app = new App({ config, cwd, initialPrompt: prompt, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors, continueLast: args.continueLast, resume: args.resume });
+    const app = new App({ config, cwd, initialPrompt: prompt, mcp: mcpManager, plugins: pluginResult.plugins, pluginErrors: pluginResult.errors, continueLast: args.continueLast, resume: args.resume });
     await app.run();
   } finally {
     rpcBridge?.close();

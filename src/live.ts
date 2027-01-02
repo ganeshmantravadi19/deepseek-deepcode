@@ -18,6 +18,8 @@ export class LiveRegion {
   private committed = 0;
   /** Number of lines currently drawn in the live area. */
   private drawn = 0;
+  private footer: string[] = [];
+  private last: { lines: string[]; max?: number } = { lines: [] };
 
   constructor(out: LiveWriter) {
     this.out = out;
@@ -36,6 +38,12 @@ export class LiveRegion {
     return Math.max(1, rows - 1);
   }
 
+  /** Lines that stay below the live content, each at most one screen row. They are never committed to scrollback. */
+  setFooter(lines: string[]): void {
+    this.footer = lines;
+    if (this.drawn > 0) this.update(this.last.lines, this.last.max);
+  }
+
   private eraseLive(): void {
     if (this.drawn > 0) {
       const up = this.drawn - 1;
@@ -50,7 +58,9 @@ export class LiveRegion {
    * printed permanently (with a trailing newline) before drawing the tail.
    */
   update(lines: string[], maxLiveOverride?: number): void {
-    const maxLive = Math.max(1, Math.min(maxLiveOverride ?? this.maxLive(), this.maxLive()));
+    this.last = { lines, max: maxLiveOverride };
+    const room = Math.max(1, this.maxLive() - this.footer.length);
+    const maxLive = Math.max(1, Math.min(maxLiveOverride ?? room, room));
     this.eraseLive();
     if (lines.length < this.committed) {
       // Content shrank (e.g. a re-render changed line count). Restart commit tracking gracefully:
@@ -66,7 +76,7 @@ export class LiveRegion {
         this.committed += chunk.length;
       }
     }
-    const live = lines.slice(this.committed);
+    const live = [...lines.slice(this.committed), ...this.footer];
     if (live.length) {
       this.out.write(live.join('\r\n'));
       this.drawn = live.length;

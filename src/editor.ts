@@ -3,7 +3,7 @@
  * bracketed-paste support, slash-command tab completion, and Ctrl+C that
  * clears the line (or asks to press again when empty) instead of exiting.
  */
-import { charWidth, stringWidth, style, wrapAnsi } from './ansi.ts';
+import { charWidth, stringWidth, style, truncateAnsi, visibleText, wrapAnsi } from './ansi.ts';
 import type { Key, Terminal } from './term.ts';
 
 export interface EditorPrompt {
@@ -11,6 +11,16 @@ export interface EditorPrompt {
   text: string;
   /** Visible width of the prompt. */
   width: number;
+}
+
+/** One line of the menu that opens under the input. */
+export interface MenuItem {
+  label: string;
+  text: string;
+  /** What the input line becomes. */
+  insert: string;
+  /** Enter sends it; otherwise Enter only takes it over (something is still to be typed). Undefined: Enter sends the line as it stands. */
+  send?: boolean;
 }
 
 interface VisualRow {
@@ -25,14 +35,25 @@ function isLowSurrogate(c: number): boolean {
   return c >= 0xdc00 && c <= 0xdfff;
 }
 
+/** Typed or pasted text without tabs, carriage returns and control characters. */
+export const cleanInput = (raw: string): string => raw.replace(/\t/g, '  ').replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+
 export class Editor {
   private readonly term: Terminal;
   private readonly completer: ((text: string) => string[]) | null;
+  private readonly menu: ((text: string) => MenuItem[]) | null;
+  private readonly placeholder: string;
+  private readonly onMode: (() => EditorPrompt) | null;
+  private items: MenuItem[] = [];
+  private menuFor = '';
+  private chosen = 0;
   private hint: ((text: string) => string | null) | null = null;
   private history: string[] = [];
   private buf = '';
   private cursor = 0;
   private histIndex = -1;
+  /** An answer to a question, not a request: no menu, no modes. */
+  private feedback = false;
   private draft = '';
   private ctrlCArmed = false;
   private drawnRows = 0;
@@ -41,21 +62,27 @@ export class Editor {
   private prompt: EditorPrompt = { text: '> ', width: 2 };
   private resolveFn: ((value: string | null) => void) | null = null;
 
-  constructor(term: Terminal, opts: { completer?: (text: string) => string[]; hint?: (text: string) => string | null } = {}) {
+  constructor(term: Terminal, opts: { completer?: (text: string) => string[]; hint?: (text: string) => string | null; menu?: (text: string) => MenuItem[]; placeholder?: string; onMode?: () => EditorPrompt } = {}) {
     this.term = term;
     this.completer = opts.completer ?? null;
     this.hint = opts.hint ?? null;
+    this.menu = opts.menu ?? null;
+    this.placeholder = opts.placeholder ?? '';
+    this.onMode = opts.onMode ?? null;
   }
 
   setHistory(items: string[]): void {
     this.history = items;
   }
 
-  /** Read one input. Resolves with the trimmed text, or null to exit (Ctrl+D / double Ctrl+C). */
-  ask(prompt: EditorPrompt): Promise<string | null> {
+  /** Read one input. Resolves with the trimmed text, or null to exit (Ctrl+D / double Ctrl+C). `initial` already stands in the line. */
+  ask(prompt: EditorPrompt, initial = '', feedback = false): Promise<string | null> {
     this.prompt = prompt;
-    this.buf = '';
-    this.cursor = 0;
+    this.feedback = feedback;
+    this.items = [];
+    this.menuFor = '';
+    this.buf = initial;
+    this.cursor = initial.length;
     this.histIndex = -1;
     this.draft = '';
     this.ctrlCArmed = false;
@@ -114,9 +141,41 @@ export class Editor {
     return { rows, cursorRow, cursorCol };
   }
 
+  /** The menu belongs to the text as it stands; not while older inputs are looked through, where Up and Down do that. */
+  private updateMenu(): void {
+    if (this.menuFor === this.buf && this.items.length) return;
+    this.menuFor = this.buf;
+    this.chosen = 0;
+    this.items = this.menu && !this.feedback && this.histIndex === -1 && this.cursor === this.buf.length ? this.menu(this.buf) : [];
+  }
+
+  private menuRows(): string[] {
+    const { items, chosen } = this;
+    if (!items.length) return [];
+    const room = Math.max(3, Math.min(8, this.term.rows() - 6));
+    const from = Math.max(0, Math.min(chosen - room + 1, items.length - room));
+    const wide = Math.min(28, Math.max(...items.map((i) => stringWidth(i.label))));
+    const rows = items.slice(from, from + room).map((item, k) => {
+      const on = from + k === chosen;
+      const label = visibleText(item.label) + ' '.repeat(Math.max(0, wide - stringWidth(item.label)));
+      return truncateAnsi(style(on ? '❯ ' : '  ', { fg: '#8ab4ff', bold: true }) + style(label, on ? { fg: '#8ab4ff', bold: true } : { fg: '#c6cede' }) + '  ' + style(visibleText(item.text), { fg: '#8b94a8' }), this.term.columns() - this.prompt.width - 1);
+    });
+    const keys = `↑ ↓ choose · Tab takes it over${items[chosen].send === undefined ? ' · Enter sends the line' : ' · Enter'}${items.length > room ? ` · ${chosen + 1} of ${items.length}` : ''}`;
+    return [...rows, truncateAnsi(style(keys, { fg: '#6b7488' }), this.term.columns() - this.prompt.width - 1)];
+  }
+
+  private takeItem(): MenuItem {
+    const item = this.items[this.chosen];
+    this.buf = item.insert;
+    this.cursor = this.buf.length;
+    return item;
+  }
+
   private redraw(): void {
+    this.updateMenu();
     const { rows, cursorRow, cursorCol } = this.layout();
-    const hintText = this.hint && this.buf.trimStart().startsWith('/') ? this.hint(this.buf) : null;
+    const menuRows = this.menuRows();
+    const hintText = !menuRows.length && this.hint && this.buf.trimStart().startsWith('/') ? this.hint(this.buf) : null;
     const hintLines = hintText ? wrapAnsi(hintText, Math.max(12, this.term.columns() - this.prompt.width - 2)) : [];
     let out = '\x1b[?25l';
     if (this.drawnRows > 0) {
@@ -130,8 +189,10 @@ export class Editor {
       if (k > 0) out += '\r\n';
       out += (k === 0 ? this.prompt.text : contPad) + this.buf.slice(r.start, r.end);
     });
+    if (!this.buf && this.placeholder && !this.feedback) out += style(truncateAnsi(this.placeholder, Math.max(10, this.term.columns() - this.prompt.width - 1)), { fg: '#6b7488' });
     for (const hl of hintLines) out += '\r\n' + contPad + style(hl, { fg: '#6b7488', italic: true });
-    const total = rows.length + hintLines.length;
+    for (const row of menuRows) out += '\r\n' + contPad + row;
+    const total = rows.length + hintLines.length + menuRows.length;
     const up = total - 1 - cursorRow;
     if (up > 0) out += `\x1b[${up}A`;
     out += '\r';
@@ -152,6 +213,16 @@ export class Editor {
       this.drawnRows = 0;
       this.drawnCursorRow = 0;
     }
+  }
+
+  /** Waiting for input right now. */
+  get active(): boolean {
+    return this.resolveFn !== null;
+  }
+
+  /** Print lines above the input line, which stays as it is. */
+  above(lines: string[]): void {
+    this.notice(lines.join('\r\n'));
   }
 
   /** Print a notice line above the editor and redraw the input. */
@@ -198,7 +269,7 @@ export class Editor {
   }
 
   private insertText(raw: string): void {
-    const text = raw.replace(/\t/g, '  ').replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+    const text = cleanInput(raw);
     if (!text) return;
     this.buf = this.buf.slice(0, this.cursor) + text + this.buf.slice(this.cursor);
     this.cursor += text.length;
@@ -266,6 +337,10 @@ export class Editor {
         return;
       case 'enter': {
         this.ctrlCArmed = false;
+        if (this.items.length && this.items[this.chosen].send !== undefined && this.buf.trim() !== this.items[this.chosen].insert.trim() && !this.takeItem().send) {
+          this.redraw();
+          return;
+        }
         const value = this.buf.replace(/[ \t]+$/gm, '').replace(/\s+$/, '');
         if (value.trim() === '') {
           if (this.buf) {
@@ -283,7 +358,16 @@ export class Editor {
         this.insertText('\n');
         return;
       case 'tab':
-        this.tabComplete();
+        if (this.items.length) {
+          this.takeItem();
+          this.redraw();
+        } else this.tabComplete();
+        return;
+      case 'shift-tab':
+        if (this.onMode && !this.feedback) {
+          this.prompt = this.onMode();
+          this.redraw();
+        }
         return;
       case 'backspace': {
         if (this.cursor === 0) return;
@@ -330,11 +414,21 @@ export class Editor {
         return;
       case 'up':
         this.ctrlCArmed = false;
+        if (this.items.length) {
+          this.chosen = (this.chosen + this.items.length - 1) % this.items.length;
+          this.redraw();
+          return;
+        }
         this.historyUp();
         this.redraw();
         return;
       case 'down':
         this.ctrlCArmed = false;
+        if (this.items.length) {
+          this.chosen = (this.chosen + 1) % this.items.length;
+          this.redraw();
+          return;
+        }
         this.historyDown();
         this.redraw();
         return;

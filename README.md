@@ -37,10 +37,12 @@ The package is called `deepseek-deepcode`, on npm and on PyPI, because `deepcode
 ## What it does
 
 - **Works on code.** It finds, reads, edits, moves and renames code, runs your tests, and shows every change as a diff first.
-- **Asks first.** One key approves or rejects. You can allow only edits or only certain commands, and set a [cost limit](docs/approvals.md).
+- **Asks first.** You see every change and command and choose from a list. Shift+Tab lets edits through, or only plans; `/undo` takes changes back. You can allow only edits or only certain commands, and set a [cost limit](docs/approvals.md).
 - **Remembers the task.** Code, not the model, keeps the goal, the checklist and your requests, also after a restart.
 - **Follows your project's rules** in `DEEPCODE.md`, or in `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`.
 - **Brings more tools when needed:** web, Word, Excel and PDF files, data analysis, security checks, diagrams, plugins and MCP servers.
+- **Makes pages and web apps** and tries them in your browser before it says that they work.
+- **Works with Claude Code and Antigravity:** [each can ask the other](docs/other-agents.md).
 - **Runs from Python** with the [SDK](sdk/python/README.md): `pip install deepseek-deepcode`.
 
 It has no npm dependencies.
@@ -60,8 +62,8 @@ It has no npm dependencies.
 ## Read more
 
 - Use it: [screen, options and settings](docs/usage.md), [tools](docs/tools.md), [plugins](docs/plugins.md), [memory and DEEPCODE.md](docs/memory.md)
-- Control it: [approvals, budget, MCP servers and traces](docs/approvals.md), [safety](docs/safety.md)
-- Other ways to run it: [local models](docs/local-models.md), [Python SDK](sdk/python/README.md)
+- Control it: [approvals, hooks, budget, MCP servers and traces](docs/approvals.md), [safety](docs/safety.md)
+- Other ways to run it: [with Claude Code and Antigravity](docs/other-agents.md), [local models](docs/local-models.md), [Python SDK](sdk/python/README.md)
 - Work on it: [development](docs/development.md), [DEEPCODE.md](DEEPCODE.md), [security policy](SECURITY.md)
 
 ## Known limits

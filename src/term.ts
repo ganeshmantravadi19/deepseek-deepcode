@@ -10,6 +10,7 @@ export type Key =
   | { type: 'enter' }
   | { type: 'newline' }
   | { type: 'tab' }
+  | { type: 'shift-tab' }
   | { type: 'backspace' }
   | { type: 'delete' }
   | { type: 'left' }
@@ -42,6 +43,7 @@ const SEQUENCES: Array<[string, Key]> = [
   ['\x1b[27;2;13~', { type: 'newline' }],
   ['\x1b\r', { type: 'newline' }],
   ['\x1b\n', { type: 'newline' }],
+  ['\x1b[Z', { type: 'shift-tab' }],
   ['\x1b[A', { type: 'up' }],
   ['\x1b[B', { type: 'down' }],
   ['\x1b[C', { type: 'right' }],

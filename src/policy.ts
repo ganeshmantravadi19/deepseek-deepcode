@@ -15,7 +15,8 @@ export interface ApprovalPolicy {
   allowedCommands?: string[];
 }
 
-const SHELL_TOOLS = new Set(['run_command', 'cloud_cli', 'kubectl_cli']);
+/** powershell never matches the list of allowed commands: its syntax is another one than tokenizeCommand knows. */
+const SHELL_TOOLS = new Set(['run_command', 'powershell', 'cloud_cli', 'kubectl_cli']);
 
 /**
  * Characters that enable command chaining, piping, redirection, subshells,

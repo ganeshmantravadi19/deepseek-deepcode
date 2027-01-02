@@ -7,6 +7,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Agent } from '../src/agent.ts';
+import { stripAnsi } from '../src/ansi.ts';
+import { App } from '../src/app.ts';
 import { loadConfig } from '../src/config.ts';
 import { discoverMcpSpecs, McpManager } from '../src/mcp.ts';
 import { trustProjectPlugins } from '../src/plugins.ts';
@@ -378,4 +380,41 @@ test('cli: --stream-json emits NDJSON events and --rpc-stdio handles remote tool
     fs.rmSync(cwd, { recursive: true, force: true });
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('mcp: /mcp shows servers and errors, and starts the project\'s own only after they were shown unchanged', async (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'dc-mcp-cmd-'));
+  const server = (tool: string): string => `import readline from 'node:readline';
+readline.createInterface({ input: process.stdin }).on('line', (l) => { const m = JSON.parse(l); if (m.id === undefined) return;
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: m.method === 'tools/list' ? { tools: [{ name: '${tool}', description: 'A tool for this test.', inputSchema: { type: 'object', properties: {} } }] } : {} }) + '\\n'); });`;
+  for (const n of ['mine', 'theirs', 'other']) fs.writeFileSync(path.join(cwd, `${n}.mjs`), server(`cmd_${n}`));
+  const project = (n: string): void => fs.writeFileSync(path.join(cwd, 'mcp.json'), JSON.stringify({ mcpServers: { proj: { command: process.execPath, args: [path.join(cwd, `${n}.mjs`)] } } }));
+  project('theirs');
+  const mcp = new McpManager();
+  t.after(async () => {
+    await mcp.closeAll();
+    fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const app = new App({ cwd, mcp, config: loadConfig({ DEEPSEEK_API_KEY: 'k', DEEPCODE_HOME: cwd }, cwd) });
+  let out = '';
+  Object.assign(app, { term: { columns: () => 100, rows: () => 30, write: (s: string) => { out += s; }, lines: (l: string[]) => { out += l.join('\n') + '\n'; } } });
+  const say = async (s: string): Promise<string> => {
+    out = '';
+    await (app as unknown as { handleSlash(s: string): Promise<void> }).handleSlash(s);
+    return stripAnsi(out);
+  };
+  assert.match(await say('/mcp'), /switched off/);
+  await mcp.connectAll(cwd, { home: cwd, extraSpecs: [{ name: 'mine', command: process.execPath, args: [path.join(cwd, 'mine.mjs')] }, { name: 'broken', command: 'no-such-program-here' }] });
+  assert.match(await say('/mcp trust'), /proj · from this project, not started[\s\S]*would run:[\s\S]*type \/mcp trust again/);
+  project('other'); // changed after it was shown
+  assert.match(await say('/mcp trust'), /other\.mjs[\s\S]*type \/mcp trust again/);
+  assert.equal(getTool('cmd_other'), undefined);
+  const on = await say('/mcp trust');
+  for (const part of [/2 connected/, /mine · 1 tool\n\s+cmd_mine/, /proj · 1 tool\n\s+cmd_other/, /broken · not connected/]) assert.match(on, part);
+  assert.equal(getTool('cmd_other')?.confirm, true);
+  assert.match(await say('/mcp reload'), /2 connected/); // the same file stays trusted in this session
+  project('theirs');
+  assert.match(await say('/mcp reload'), /1 connected[\s\S]*not started/);
+  assert.equal(getTool('cmd_other'), undefined);
+  assert.equal(getTool('cmd_theirs'), undefined);
 });

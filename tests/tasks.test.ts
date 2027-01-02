@@ -204,7 +204,7 @@ test('agent: context compaction drops old turns but keeps the task memory block'
       reply('done two', 9800),
       reply('done three', 3000),
     ]);
-    const agent = new Agent({ config: cfg({ DEEPCODE_CONTEXT_TOKENS: '4000' }), cwd, fetchImpl });
+    const agent = new Agent({ config: cfg({ DEEPCODE_CONTEXT_TOKENS: '4000', DEEPCODE_AUTO_COMPACT: 'drop' }), cwd, fetchImpl });
     let compacted: Array<[number, number, number]> = [];
     const hooks = { onCompacted: (d: number, t: number, tr: number) => compacted.push([d, t, tr]) };
 
@@ -256,7 +256,7 @@ test('agent: long single-turn tool outputs are trimmed when over budget', async 
       toolCall('c5', 'math_eval', { expression: '4+4' }),
       sse([{ choices: [{ delta: { content: 'done' } }] }]),
     ]);
-    const agent = new Agent({ config: cfg({ DEEPCODE_CONTEXT_TOKENS: '4000' }), cwd, fetchImpl });
+    const agent = new Agent({ config: cfg({ DEEPCODE_CONTEXT_TOKENS: '4000', DEEPCODE_AUTO_COMPACT: 'drop' }), cwd, fetchImpl });
     const compacted: Array<[number, number, number]> = [];
     const out = await agent.runTurn('read the big file and do several small steps', { onCompacted: (d, t, tr) => compacted.push([d, t, tr]) });
     assert.equal(out.status, 'done');

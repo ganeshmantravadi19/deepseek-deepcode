@@ -4,6 +4,22 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 ## [Unreleased]
 
+### Added
+- Keep typing while deepcode works: Enter lets a message wait, and waiting messages are sent one by one when the running request is finished. Up takes the last one back. After Ctrl+C or an error they return to the input line, unsent. Text being typed never answers an approval question.
+- `/mcp` shows the MCP servers, their tools and what went wrong; `/mcp reload` reads the files again, `/mcp trust` starts the servers a project brings, for this session. deepcode now says at the start when a project brings some.
+- A menu opens when you type `/` (commands) or `@` (files). Shift+Tab changes between asking first, accepting edits and planning only.
+- `/plan`, `/undo`, `/btw` (a question on the side, also while deepcode works), `/compact`, `/context`, `/model`, `/effort`, `/bg`, `/open`, `/hooks`, `!command`, and your own commands from `commands/*.md`.
+- Pages and web apps: `artifact_create` makes a page that works on its own, `page_check` tries a page in your browser and reports what breaks.
+- Claude Code and Antigravity, in both directions: `/claude`, `/agy` and the tools `claude_code` and `antigravity` ask them; `deepcode mcp-serve` lets them hand work to deepcode.
+- `sub_agent`: a second agent looks something up and returns only its answer. `powershell`: PowerShell scripts.
+- Hooks in `~/.deepcode/hooks.json`.
+
+### Changed
+- Older messages are now replaced by a summary that the model writes, which costs one more request; `DEEPCODE_AUTO_COMPACT=drop` only drops them, as before.
+- Approval questions are a list with arrow keys; `y`, `a`, `n` and `e` still work. Enter now takes the marked answer.
+- `/help` is shorter; `/help tools` lists the tools.
+- Ctrl+T, not `t`, keeps the thinking trace on screen, because letters now go to the next message.
+
 ## [1.3.1] — 2027-01-01
 
 Documentation only; the program is the same as 1.3.0.
