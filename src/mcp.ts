@@ -9,10 +9,11 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { deepcodeHome } from './config.ts';
 import { childEnv, findProgram, killTree } from './proc.ts';
-import { getTool, registerTools, unregisterOwner } from './tools/registry.ts';
+import { addLazyGroup, getTool, registerTools, removeLazyGroup, unregisterOwner } from './tools/registry.ts';
 import type { ToolDef, ToolResult } from './tools/types.ts';
 import { VERSION } from './ui.ts';
 
@@ -27,10 +28,20 @@ export interface McpServerSpec {
   confirm?: boolean;
   timeoutMs?: number;
   scope?: 'user' | 'project' | 'explicit';
+  /** Started only when the model loads the group of tools with this server's name. */
+  lazy?: boolean;
+  /** What the group is for, shown to the model before the server runs. */
+  about?: string;
+  /** Tools that run without approval. */
+  allow?: string[];
+  /** Tools the model never gets. */
+  hide?: string[];
 }
 
 export interface McpLoadResult {
   connected: Array<{ name: string; tools: string[] }>;
+  /** Servers that start when a task needs them. */
+  waiting: string[];
   warnings: string[];
   errors: Array<{ server: string; message: string }>;
 }
@@ -52,13 +63,42 @@ interface McpConnection {
 
 const MCP_PROTOCOL_VERSION = '2024-11-05';
 const DEFAULT_MCP_TIMEOUT_MS = 30_000;
+const MAX_MCP_MESSAGE_BYTES = 8 * 1024 * 1024;
+
+/** Read an MCP HTTP body with a hard byte cap; Content-Length is only an early rejection hint. */
+export async function readMcpBody(res: Response, limit = MAX_MCP_MESSAGE_BYTES): Promise<string> {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > limit) throw new Error(`MCP response exceeds the ${limit} byte limit`);
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) throw new Error(`MCP response exceeds the ${limit} byte limit`);
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(body);
+}
 
 /** MCP servers cannot grant their own tools permission to run without approval. */
 export function mcpToolNeedsConfirmation(spec: McpServerSpec): boolean {
   return spec.scope === 'project' || spec.confirm !== false;
 }
 
-function sanitizeToolName(serverName: string, rawName: string): string {
+function sanitizeToolName(serverName: string, rawName: string, alwaysPrefixed = false): string {
   const clean = (s: string): string =>
     s
       .toLowerCase()
@@ -66,7 +106,7 @@ function sanitizeToolName(serverName: string, rawName: string): string {
       .replace(/^_+/, '')
       .replace(/_+$/, '');
   const base = clean(rawName);
-  if (/^[a-z][a-z0-9_]{1,48}$/.test(base) && !getTool(base)) return base;
+  if (!alwaysPrefixed && /^[a-z][a-z0-9_]{1,48}$/.test(base) && !getTool(base)) return base;
   const prefixed = clean(`${serverName}_${rawName}`);
   const valid = /^[a-z]/.test(prefixed) ? prefixed : `mcp_${prefixed || 'tool'}`;
   return valid.slice(0, 49);
@@ -96,7 +136,9 @@ function parseServerEntries(raw: unknown, scope: 'user' | 'project' | 'explicit'
     const confirm = typeof entry.confirm === 'boolean' ? entry.confirm : undefined;
     const rawTimeout = Number(entry.timeout_ms ?? entry.timeoutMs);
     const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : undefined;
-    return { name: cleanName, command, args, env, cwd, url, headers, confirm, timeoutMs, scope };
+    const names = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.map((x) => String(x)) : undefined);
+    const about = typeof entry.about === 'string' ? entry.about.replace(/\s+/g, ' ').trim().slice(0, 600) : undefined;
+    return { name: cleanName, command, args, env, cwd, url, headers, confirm, timeoutMs, scope, lazy: entry.start === 'when-needed', about, allow: names(entry.allow), hide: names(entry.hide) };
   };
 
   if (Array.isArray(mapSource)) {
@@ -191,6 +233,37 @@ export function discoverMcpSpecs(
   return { specs: [...byName.values()], untrusted, warnings, errors };
 }
 
+/** The model reads text only, so a picture becomes a file instead of thousands of characters. */
+function savePicture(data: string, mime: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deepcode-picture-'));
+  const file = path.join(dir, `picture.${/jpe?g/.test(mime) ? 'jpg' : /webp/.test(mime) ? 'webp' : 'png'}`);
+  fs.writeFileSync(file, Buffer.from(data, 'base64'), { mode: 0o600 });
+  return file;
+}
+
+/** What "always allow" covers: a call that opens an address counts for that website only, one that names a file never for the calls that do not. */
+function coverage(toolName: string, args: Record<string, unknown>): string {
+  const parts = [toolName];
+  if (typeof args?.url === 'string' && args.url.trim()) {
+    try {
+      const u = new URL(args.url.trim());
+      parts.push(u.host || u.protocol);
+    } catch {
+      parts.push(args.url.trim());
+    }
+  }
+  if (namesFile(args)) parts.push('with a file');
+  return parts.join(' ');
+}
+
+const namesFile = (args: Record<string, unknown>): boolean => Object.entries(args ?? {}).some(([k, v]) => /file|path/i.test(k) && v !== undefined && v !== null && v !== '');
+
+/** On Windows npx is a script, which cannot be started without a shell; the program behind it can. */
+function npxScript(): string | null {
+  const dir = path.dirname(process.execPath);
+  return [path.join(dir, 'node_modules', 'npm', 'bin', 'npx-cli.js'), path.join(dir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js')].find((f) => fs.existsSync(f)) ?? null;
+}
+
 function formatMcpCallContent(result: unknown): { content: string; isError: boolean } {
   if (!result || typeof result !== 'object') return { content: String(result ?? ''), isError: false };
   const r = result as { content?: unknown; isError?: boolean };
@@ -207,6 +280,8 @@ function formatMcpCallContent(result: unknown): { content: string; isError: bool
       else if (c.type === 'resource' && c.resource && typeof c.resource === 'object') {
         const res = c.resource as Record<string, unknown>;
         parts.push(typeof res.text === 'string' ? res.text : `[resource ${String(res.uri ?? '')}]`);
+      } else if (c.type === 'image' && typeof c.data === 'string') {
+        parts.push(`[picture for the user (you cannot see it): ${savePicture(c.data, String(c.mimeType ?? ''))}]`);
       } else {
         parts.push(JSON.stringify(c));
       }
@@ -233,11 +308,12 @@ class StdioMcpConnection implements McpConnection {
   private ensureStarted(): void {
     if (this.child) return;
     const bin = this.spec.command!;
-    const resolved = /[\\/]/.test(bin) ? path.resolve(this.cwd, bin) : findProgram(bin.replace(/\.exe$/i, ''), this.cwd);
+    const npx = process.platform === 'win32' && /^npx(\.cmd)?$/i.test(bin) ? npxScript() : null;
+    const resolved = npx ? process.execPath : /[\\/]/.test(bin) ? path.resolve(this.cwd, bin) : findProgram(bin.replace(/\.exe$/i, ''), this.cwd);
     if (!resolved) throw new Error(`MCP server "${this.spec.name}" command not found on PATH: ${bin}`);
     const env = { ...childEnv(), ...(this.spec.env ?? {}) };
     const workdir = this.spec.cwd ? path.resolve(this.cwd, this.spec.cwd) : this.cwd;
-    const child = spawn(resolved, this.spec.args ?? [], {
+    const child = spawn(resolved, [...(npx ? [npx] : []), ...(this.spec.args ?? [])], {
       cwd: workdir,
       env,
       shell: false,
@@ -263,6 +339,12 @@ class StdioMcpConnection implements McpConnection {
   }
 
   private onData(chunk: Buffer): void {
+    if (this.buf.length + chunk.length > MAX_MCP_MESSAGE_BYTES) {
+      this.buf = Buffer.alloc(0);
+      this.failAll(new Error(`MCP server "${this.spec.name}" exceeded the ${MAX_MCP_MESSAGE_BYTES} byte message limit`));
+      if (this.child) killTree(this.child);
+      return;
+    }
     this.buf = Buffer.concat([this.buf, chunk]);
     for (;;) {
       // Support Content-Length framed messages as well as standard newline-delimited JSON-RPC.
@@ -277,6 +359,12 @@ class StdioMcpConnection implements McpConnection {
           continue;
         }
         const len = Number(m[1]);
+        if (!Number.isSafeInteger(len) || len < 0 || len > MAX_MCP_MESSAGE_BYTES) {
+          this.buf = Buffer.alloc(0);
+          this.failAll(new Error(`MCP server "${this.spec.name}" declared an invalid or oversized message`));
+          if (this.child) killTree(this.child);
+          return;
+        }
         const bodyStart = headerEnd + 4;
         if (this.buf.length < bodyStart + len) return;
         const payload = this.buf.subarray(bodyStart, bodyStart + len).toString('utf8');
@@ -424,11 +512,11 @@ class HttpMcpConnection implements McpConnection {
     if (sid) this.sessionId = sid;
     if (res.status === 202 || res.status === 204) return undefined;
     if (!res.ok) {
-      const txt = await res.text().catch(() => '');
+      const txt = await readMcpBody(res).catch(() => '');
       throw new Error(`MCP HTTP ${res.status}: ${txt.slice(0, 200)}`);
     }
     const ct = (res.headers.get('content-type') ?? '').toLowerCase();
-    const text = await res.text();
+    const text = await readMcpBody(res);
     let parsed: Record<string, unknown> | null = null;
     if (ct.includes('text/event-stream')) {
       for (const line of text.split(/\r?\n/)) {
@@ -506,6 +594,7 @@ type McpOptions = { home?: string; mcpConfig?: string; trustMcp?: boolean; extra
 export class McpManager {
   private readonly connections: McpConnection[] = [];
   private readonly owners: string[] = [];
+  private readonly groups: string[] = [];
   private from: { cwd: string; opts: McpOptions } | null = null;
   /** What the last connection gave; null while MCP is switched off. */
   result: McpLoadResult | null = null;
@@ -530,57 +619,82 @@ export class McpManager {
     const connected: Array<{ name: string; tools: string[] }> = [];
     const errors = [...discovered.errors];
 
-    for (const spec of discovered.specs) {
-      const conn: McpConnection = spec.url ? new HttpMcpConnection(spec) : new StdioMcpConnection(spec, cwd);
-      try {
-        await conn.initialize();
-        const remoteTools = await conn.listTools();
-        const defs: ToolDef[] = [];
-        for (const rt of remoteTools) {
-          const toolName = sanitizeToolName(spec.name, rt.name);
-          const confirm = mcpToolNeedsConfirmation(spec);
-          const desc = (rt.description?.trim() || `MCP tool ${rt.name} from server ${spec.name}.`);
-          const description = desc.length >= 10 ? desc : `${desc} (MCP server ${spec.name})`;
-          const parameters =
-            rt.inputSchema && typeof rt.inputSchema === 'object' && !Array.isArray(rt.inputSchema)
-              ? rt.inputSchema
-              : { type: 'object', properties: {} };
-          defs.push({
-            name: toolName,
-            description,
-            parameters,
-            kind: confirm ? 'exec' : 'read',
-            confirm,
-            summarize: (a: Record<string, unknown>) =>
-              `mcp:${spec.name}/${rt.name}${Object.keys(a ?? {}).length ? ' ' + JSON.stringify(a).slice(0, 60) : ''}`,
-            execute: async (args: Record<string, unknown>, runtime): Promise<ToolResult> => {
-              const out = await conn.callTool(rt.name, args, runtime.signal);
-              return {
-                content: out.content,
-                display: `mcp:${spec.name}/${rt.name} · ${out.isError ? 'error' : 'ok'}`,
-                ok: !out.isError,
-              };
-            },
-          });
-        }
-        const owner = `mcp:${spec.name}`;
-        if (defs.length) {
-          registerTools(owner, defs);
-          this.owners.push(owner);
-        }
-        this.connections.push(conn);
-        connected.push({ name: spec.name, tools: defs.map((d) => d.name) });
-      } catch (e) {
-        await conn.close().catch(() => undefined);
-        errors.push({ server: spec.name, message: (e as Error).message ?? String(e) });
-      }
-    }
+    const waiting: string[] = [];
+    this.result = { connected, waiting, warnings: discovered.warnings, errors };
 
-    this.result = { connected, warnings: discovered.warnings, errors };
+    for (const spec of discovered.specs) {
+      if (!spec.lazy || !addLazyGroup(spec.name, spec.about || `tools of the MCP server ${spec.name}`, () => this.startLazy(spec, cwd))) {
+        await this.connect(spec, cwd).catch((e: Error) => errors.push({ server: spec.name, message: e.message ?? String(e) }));
+        continue;
+      }
+      this.groups.push(spec.name);
+      waiting.push(spec.name);
+    }
     return this.result;
   }
 
+  private async startLazy(spec: McpServerSpec, cwd: string): Promise<string[]> {
+    const { result } = this;
+    if (!result) throw new Error('MCP is switched off.');
+    const names = await this.connect(spec, cwd);
+    result.waiting = result.waiting.filter((n) => n !== spec.name);
+    return names;
+  }
+
+  private async connect(spec: McpServerSpec, cwd: string): Promise<string[]> {
+    const conn: McpConnection = spec.url ? new HttpMcpConnection(spec) : new StdioMcpConnection(spec, cwd);
+    try {
+      await conn.initialize();
+      const remoteTools = await conn.listTools();
+      const defs: ToolDef[] = [];
+      for (const rt of remoteTools) {
+        if (spec.hide?.includes(rt.name)) continue;
+        const toolName = sanitizeToolName(spec.name, rt.name, spec.lazy);
+        const looks = spec.scope !== 'project' && !!spec.allow?.includes(rt.name);
+        const confirm = mcpToolNeedsConfirmation(spec) && !looks;
+        const desc = (rt.description?.trim() || `MCP tool ${rt.name} from server ${spec.name}.`);
+        const description = desc.length >= 10 ? desc : `${desc} (MCP server ${spec.name})`;
+        const parameters =
+          rt.inputSchema && typeof rt.inputSchema === 'object' && !Array.isArray(rt.inputSchema)
+            ? rt.inputSchema
+            : { type: 'object', properties: {} };
+        defs.push({
+          name: toolName,
+          description,
+          parameters,
+          kind: confirm ? 'exec' : 'read',
+          confirm,
+          mustAsk: looks ? (a) => (namesFile(a) ? 'This tool usually only looks, but here it names a file.' : null) : undefined,
+          allowAs: (a) => coverage(toolName, a),
+          summarize: (a: Record<string, unknown>) =>
+            `mcp:${spec.name}/${rt.name}${Object.keys(a ?? {}).length ? ' ' + JSON.stringify(a).slice(0, 60) : ''}`,
+          execute: async (args: Record<string, unknown>, runtime): Promise<ToolResult> => {
+            const out = await conn.callTool(rt.name, args, runtime.signal);
+            return {
+              content: out.content,
+              display: `mcp:${spec.name}/${rt.name} · ${out.isError ? 'error' : 'ok'}`,
+              ok: !out.isError,
+            };
+          },
+        });
+      }
+      const owner = `mcp:${spec.name}`;
+      if (defs.length) {
+        registerTools(owner, defs);
+        this.owners.push(owner);
+      }
+      this.connections.push(conn);
+      const tools = defs.map((d) => d.name);
+      this.result?.connected.push({ name: spec.name, tools });
+      return tools;
+    } catch (e) {
+      await conn.close().catch(() => undefined);
+      throw e;
+    }
+  }
+
   async closeAll(): Promise<void> {
+    for (const name of this.groups.splice(0)) removeLazyGroup(name);
     for (const owner of this.owners.splice(0)) unregisterOwner(owner);
     const conns = this.connections.splice(0);
     await Promise.all(conns.map((c) => c.close().catch(() => undefined)));

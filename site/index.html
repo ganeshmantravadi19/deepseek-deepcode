@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>deepcode — it asks before it acts</title>
 <meta name="description" content="deepcode is a terminal coding agent for DeepSeek. Every file write and shell command waits for your key; the plan lives in the prompt, not in the model's memory.">
+<link rel="canonical" href="https://ganeshmantravadi19.github.io/deepseek-deepcode/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="deepcode — it asks before it acts">
+<meta property="og:description" content="A terminal coding agent for DeepSeek. File edits and shell commands wait for your key, and it can use a browser or a phone to try what it built.">
+<meta property="og:url" content="https://ganeshmantravadi19.github.io/deepseek-deepcode/">
+<meta name="twitter:card" content="summary">
 <meta name="theme-color" content="#E9EFF1">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230D2230'/%3E%3Cpath d='M16 5 27 16 16 27 5 16Z' fill='%23F0502B'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -159,6 +165,8 @@
   .alt-install code { color: var(--ink); background: var(--ink-08); padding: 2px 6px; }
 
   .facts { margin: 34px 0 0; padding: 0; max-width: 46ch; border-top: 1px solid var(--ink-16); }
+  .facts-wide { max-width: none; margin-top: 18px; }
+  .facts-wide dt { font-family: "JetBrains Mono", ui-monospace, monospace; color: var(--ink); }
   .facts div { display: grid; grid-template-columns: 7.2em 1fr; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--ink-08); }
   .facts dt { font-size: 0.86rem; font-weight: 600; color: var(--muted); }
   .facts dd { margin: 0; font-size: 0.94rem; line-height: 1.5; }
@@ -365,6 +373,7 @@
   /* footer */
   .foot { border-top: 1px solid var(--ink-16); padding-top: 22px; padding-bottom: 40px; display: flex; flex-wrap: wrap; gap: 10px 28px; justify-content: space-between; align-items: baseline; font-size: 0.88rem; color: var(--muted); }
   .foot .brand { font-size: 1.02rem; }
+  .foot .meta a { color: inherit; }
   .foot .meta { display: flex; flex-wrap: wrap; gap: 6px 22px; }
 
   /* ---------- responsive ---------- */
@@ -408,10 +417,12 @@
   <div class="rail-mark" id="railMark"></div>
   <ol class="rail-list" id="railList">
     <li data-top="0" style="top:8%"><span class="tick"></span><span class="lab">0 m</span></li>
-    <li data-top="20" style="top:24%"><span class="tick"></span><span class="lab">20 m</span></li>
-    <li data-top="45" style="top:40%"><span class="tick"></span><span class="lab">45 m</span></li>
-    <li data-top="95" style="top:72%"><span class="tick"></span><span class="lab">95 m</span></li>
-    <li data-top="120" style="top:88%"><span class="tick"></span><span class="lab">120 m</span></li>
+    <li data-top="20" style="top:22%"><span class="tick"></span><span class="lab">20 m</span></li>
+    <li data-top="45" style="top:36%"><span class="tick"></span><span class="lab">45 m</span></li>
+    <li data-top="70" style="top:50%"><span class="tick"></span><span class="lab">70 m</span></li>
+    <li data-top="95" style="top:64%"><span class="tick"></span><span class="lab">95 m</span></li>
+    <li data-top="120" style="top:78%"><span class="tick"></span><span class="lab">120 m</span></li>
+    <li data-top="145" style="top:92%"><span class="tick"></span><span class="lab">145 m</span></li>
   </ol>
 </nav>
 
@@ -423,8 +434,10 @@
       <nav class="nav" aria-label="Sections">
         <a href="#approval">approval</a>
         <a href="#memory">memory</a>
+        <a href="#browser">browser</a>
         <a href="#tools">tools</a>
         <a href="#install">install</a>
+        <a href="https://github.com/ganeshmantravadi19/deepseek-deepcode" rel="noopener">GitHub</a>
       </nav>
     </header>
 
@@ -456,7 +469,7 @@
 
             <dl class="facts">
               <div><dt>Runtime</dt><dd>Node 22.18 or newer. No npm dependencies to install.</dd></div>
-              <div><dt>Approval</dt><dd>Writes and shell commands wait for a keypress. Reading never asks.</dd></div>
+              <div><dt>Approval</dt><dd>Writes and shell commands wait for a keypress. Reading does not, except files that hold passwords or keys.</dd></div>
               <div><dt>Memory</dt><dd>Goal, tasks, requests and uncommitted work are injected into every request.</dd></div>
             </dl>
           </div>
@@ -523,7 +536,7 @@
         <p class="band-k"><span>20 m</span><span class="rule" aria-hidden="true"></span></p>
         <div class="band-side">
           <h2 id="h-approval">Nothing changes without a keypress.</h2>
-          <p class="body">Reading is free: listing, searching, fetching pages and running read-only tools never interrupt you. Writing and running are not.</p>
+          <p class="body">Reading is free: listing, searching, fetching pages and running read-only tools do not interrupt you. Writing and running do, and so does opening a file that usually holds passwords or keys, such as <code>.env</code>.</p>
           <p class="body">An edit shows its exact diff before anything touches disk. A shell command sits in its own box, with the whole command visible. One key settles it, and <code>a</code> stops the asking for that tool for the rest of the session.</p>
         </div>
         <div class="band-art">
@@ -573,17 +586,44 @@
         </div>
       </section>
 
+      <!-- 70 m -->
+      <section class="band" id="browser" aria-labelledby="h-browser" data-depth="70">
+        <p class="band-k"><span>70 m</span><span class="rule" aria-hidden="true"></span></p>
+        <div class="band-side">
+          <h2 id="h-browser">It can use a browser. And a phone.</h2>
+          <p class="body">One command connects deepcode to Edge, Chrome, or an Android or iPhone app. It gets each page as a list of its buttons, links and fields, picks the one it needs, and looks again.</p>
+          <p class="body">The browser opens in a window you can watch, with a profile of its own, so your sign-ins stay out of reach. Opening an address on a new website needs your yes, and so do clicking and typing until you allow them. Looking at the page does not.</p>
+        </div>
+        <div class="band-art">
+          <div class="sheet">
+            <div class="cmd" role="group" aria-label="Browser setup command">
+              <code><span class="prompt" aria-hidden="true">$</span>deepcode mcp add playwright</code>
+              <button class="copy" type="button" data-copy="deepcode mcp add playwright">Copy</button>
+            </div>
+            <dl class="facts facts-wide">
+              <div><dt>playwright</dt><dd>Use websites step by step, in Edge or Chrome.</dd></div>
+              <div><dt>edge</dt><dd>Use websites in Edge, and see why a page is slow or broken.</dd></div>
+              <div><dt>chrome</dt><dd>The same, in Chrome.</dd></div>
+              <div><dt>phone</dt><dd>Try an app on an Android emulator or phone, or on an iPhone. The iPhone simulator needs a Mac.</dd></div>
+            </dl>
+            <p class="fine">Each one starts only when a task needs it. They are open-source MCP servers by Microsoft, Google and Mobile Next, downloaded from npm at the first start. Any other MCP server can be added too.</p>
+          </div>
+        </div>
+      </section>
+
       <!-- 95 m -->
       <section class="band" id="tools" aria-labelledby="h-tools" data-depth="95">
         <p class="band-k"><span>95 m</span><span class="rule" aria-hidden="true"></span></p>
         <div class="band-side">
-          <h2 id="h-tools">Sixty-five tools before you add one.</h2>
+          <h2 id="h-tools">Seventy-eight tools before you add one.</h2>
           <p class="body">Most coding agents stop at the filesystem. deepcode ships with the reference sets and live sources a technical question tends to need, every one callable without a key of its own. Local guides are deterministic; live tools read public sources.</p>
           <p class="body">And the catalogue is open: a plugin is a file.</p>
         </div>
         <div class="band-art">
           <div class="index" aria-label="Tool catalogue">
-            <div class="ix-row"><h3>Coding</h3><p><b>read_file</b>, <b>list_dir</b>, <b>search_files</b>, <b>edit_file</b>, <b>write_file</b>, <b>run_command</b></p></div>
+            <div class="ix-row"><h3>Coding</h3><p><b>read_file</b>, <b>list_dir</b>, <b>search_files</b>, <b>edit_file</b>, <b>write_file</b>, <b>move_code</b>, <b>rename_code</b> (rename a function or class and fix every import), <b>run_command</b>, <b>run_background</b>, <b>background_status</b></p></div>
+            <div class="ix-row"><h3>Commands &amp; agents</h3><p><b>powershell</b>, <b>sub_agent</b> (a second reader that returns only its answer), <b>claude_code</b>, <b>antigravity</b></p></div>
+            <div class="ix-row"><h3>Pages &amp; training</h3><p><b>artifact_create</b>, <b>page_check</b> (drives the installed browser and reports what breaks), <b>train_check</b>, <b>train_data</b>, <b>train_status</b> (language-model training)</p></div>
             <div class="ix-row"><h3>Web</h3><p><b>web_search</b>, <b>web_fetch</b></p></div>
             <div class="ix-row"><h3>Science</h3><p><b>bio_search</b>, <b>bio_fetch</b> (PubMed, UniProt, PDB, PubChem, ClinicalTrials.gov), <b>patent_search</b>, <b>patent_fetch</b> (Google Patents), <b>physics_search</b>, <b>physics_constants</b> (NIST CODATA), <b>ontology_search</b>, <b>ontology_fetch</b> (EMBL-EBI OLS), <b>taxonomy_search</b>, <b>taxonomy_fetch</b> (NCBI, GBIF), <b>math_eval</b>, <b>oeis_search</b>, <b>algo_graph</b>, <b>algo_string</b>, <b>algo_number</b></p></div>
             <div class="ix-row"><h3>Compliance &amp; security</h3><p><b>gxp_guide</b>, <b>gxp_rtm</b>, <b>gdpr_guide</b>, <b>hipaa_guide</b>, <b>sox_guide</b>, <b>code_review</b>, <b>security_scan</b>, <b>dep_vuln_scan</b>, <b>header_audit</b></p></div>
@@ -595,11 +635,12 @@
           <div class="plugins-block">
             <div>
               <h3 class="sub">Plugins are files</h3>
-              <p class="fine">Drop <code>name.plugin.mjs</code> into <code>~/.deepcode/plugins</code>, or a <code>.json</code> with a command. Two ship in the box:</p>
+              <p class="fine">Drop <code>name.plugin.mjs</code> into <code>~/.deepcode/plugins</code>, or a <code>.json</code> with a command. Three ship in the box:</p>
             </div>
             <ul class="pl-list">
-              <li><span class="pl-name">graphics</span> renders SVG charts (bar, line, area, pie, donut, scatter, sparkline), terminal charts, and a chart-craft skill. <code>deepcode plugins install graphics</code></li>
-              <li><span class="pl-name">gpu</span> reports local GPUs and estimates whether a model fits in VRAM, with a gpu-tuning skill. <code>deepcode plugins install gpu</code></li>
+              <li><span class="pl-name">graphics</span> gives <b>svg_chart</b> (bar, line, area, pie, donut, scatter, sparkline) and <b>ascii_chart</b> (terminal), with a <code>chart-craft</code> skill. <code>deepcode plugins install graphics</code></li>
+              <li><span class="pl-name">gpu</span> gives <b>gpu_status</b> (local GPUs) and <b>gpu_fit</b> (does a model fit in VRAM?), with a <code>gpu-tuning</code> skill. <code>deepcode plugins install gpu</code></li>
+              <li><span class="pl-name">rag</span> gives <b>hyde_search</b> (HyDE retrieval over the project's files) and <b>dspy_scaffold</b> (a small DSPy project), with a <code>dspy-rag</code> skill. <code>deepcode plugins install rag</code></li>
               <li class="fine">Disable one per project in <code>.deepcode/plugins.json</code>. Plugins that come with a project stay off until you run <code>deepcode plugins trust</code>.</li>
             </ul>
           </div>
@@ -607,8 +648,31 @@
       </section>
 
       <!-- 120 m -->
-      <section class="band" id="install" aria-labelledby="h-install" data-depth="120">
+      <section class="band" id="work" aria-labelledby="h-work" data-depth="120">
         <p class="band-k"><span>120 m</span><span class="rule" aria-hidden="true"></span></p>
+        <div class="band-side">
+          <h2 id="h-work">You stay in charge while it works.</h2>
+          <p class="body">Press <code>Shift+Tab</code> to change how it works: ask about everything, let file edits through, or only make a plan and change nothing.</p>
+          <p class="body">You can keep typing during a long task. Enter puts your message in line, and it is sent when the current one is finished.</p>
+        </div>
+        <div class="band-art">
+          <div class="sheet">
+            <dl class="facts facts-wide">
+              <div><dt>/plan</dt><dd>Look first and write a plan, without changing a file.</dd></div>
+              <div><dt>/undo</dt><dd>Take back the changes of the last request.</dd></div>
+              <div><dt>/btw</dt><dd>Ask something on the side, even in the middle of a task.</dd></div>
+              <div><dt>/compact</dt><dd>Sum up a long conversation to make room.</dd></div>
+              <div><dt>/bg</dt><dd>Start a long command in the background and carry on.</dd></div>
+              <div><dt>/hooks</dt><dd>See your own checks that run before or after each tool.</dd></div>
+            </dl>
+            <p class="fine">Type <code>/</code> for every command, <code>@</code> for a file.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 145 m -->
+      <section class="band" id="install" aria-labelledby="h-install" data-depth="145">
+        <p class="band-k"><span>145 m</span><span class="rule" aria-hidden="true"></span></p>
         <div class="band-side">
           <h2 id="h-install">One command, then a key.</h2>
           <p class="body">The npm package is <code>deepseek-deepcode</code>; the command it installs is <code>deepcode</code>. The Python SDK carries the same name and bundles the same CLI.</p>
@@ -650,6 +714,7 @@
             <div><code>/task</code> <span>shows what the agent is tracking</span></div>
             <div><code>/diff</code> <span>shows every change made this session</span></div>
             <div><code>/cost</code> <span>breaks down tokens and estimate</span></div>
+            <div><code>/mcp</code> <span>lists, adds or removes browser, phone and other servers</span></div>
             <div><code>/plugins</code> <span>lists, enables or disables plugins</span></div>
             <div><code>/thinking</code> <span>switches the thinking trace between collapse, keep and quiet</span></div>
           </div>
@@ -661,6 +726,9 @@
       <a class="brand" href="#top"><span class="gem" aria-hidden="true">◆</span> deepcode</a>
       <div class="meta">
         <span>A terminal coding agent for DeepSeek.</span>
+        <a href="https://github.com/ganeshmantravadi19/deepseek-deepcode" rel="noopener">Code on GitHub</a>
+        <a href="https://github.com/ganeshmantravadi19/deepseek-deepcode/tree/main/docs" rel="noopener">Guides</a>
+        <a href="https://github.com/ganeshmantravadi19/deepseek-deepcode/blob/main/CHANGELOG.md" rel="noopener">What is new</a>
         <span>MIT licence.</span>
         <span>Zero runtime dependencies.</span>
       </div>

@@ -664,7 +664,7 @@ export class Agent {
   private guarded(def: ToolDef, args: Record<string, unknown>): ToolDef {
     if (def.confirm) return def;
     const secret = secretFileIn(args, this.cwd);
-    const why = secret ? `"${secret}" may hold passwords or keys. What is read goes to the model.` : this.secretRead && SENDS_OUT.has(def.name) ? 'A file that may hold passwords or keys was read in this session, and this sends text to the web.' : '';
+    const why = secret ? `"${secret}" may hold passwords or keys. What is read goes to the model.` : this.secretRead && SENDS_OUT.has(def.name) ? 'A file that may hold passwords or keys was read in this session, and this sends text to the web.' : (def.mustAsk?.(args) ?? '');
     return why ? { ...def, confirm: true, preview: async () => ({ kind: 'note', title: def.name, body: `${why}\n${JSON.stringify(args)}` }) } : def;
   }
 
@@ -1241,7 +1241,7 @@ export class Agent {
               ci++;
               continue;
             }
-            if (decision.type === 'always') this.sessionAllow.add(def.name);
+            if (decision.type === 'always') this.sessionAllow.add(def.allowAs?.(args) ?? def.name);
           }
 
           hooks.onToolStart?.(call, def, args);

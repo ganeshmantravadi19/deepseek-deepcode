@@ -3,6 +3,7 @@
  * All paths are confined to the working directory.
  */
 import fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import vm from 'node:vm';
 import { isInside } from '../proc.ts';
@@ -77,6 +78,58 @@ function decodeFile(buf: Buffer): { text: string; encoding: Encoding } | null {
     return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf), encoding: 'UTF-8' };
   } catch {
     return { text: decode1252(buf), encoding: 'Windows-1252' };
+  }
+}
+
+/** Atomically replace one workspace file after checking its current contents and canonical target. */
+export function atomicWriteInside(cwd: string, input: string, content: string, expectedBefore: string | null): string {
+  const abs = resolveInside(cwd, input);
+  const root = fs.realpathSync(cwd);
+  const targetFor = (): { target: string; mode: number; exists: boolean } => {
+    try {
+      const target = fs.realpathSync(abs);
+      if (!isInside(root, target)) throw new ToolError(`Path "${input}" moved outside the working directory before it could be written.`);
+      // Open once and check the same handle, so the bytes compared are the file we are about to replace.
+      const fd = fs.openSync(target, 'r');
+      let stat: fs.Stats, buf: Buffer;
+      try {
+        stat = fs.fstatSync(fd);
+        if (!stat.isFile()) throw new ToolError(`Path "${input}" is not a regular file.`);
+        buf = fs.readFileSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const decoded = decodeFile(buf);
+      if (!decoded || decoded.text !== expectedBefore) throw new ToolError(`File "${input}" changed after it was read; nothing was written. Read it again and retry.`);
+      return { target, mode: stat.mode & 0o777, exists: true };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (expectedBefore !== null) throw new ToolError(`File "${input}" disappeared after it was read; nothing was written.`);
+      const parent = fs.realpathSync(path.dirname(abs));
+      if (!isInside(root, parent)) throw new ToolError(`Path "${input}" moved outside the working directory before it could be written.`);
+      const target = path.join(parent, path.basename(abs));
+      if (fs.existsSync(target)) throw new ToolError(`File "${input}" appeared after approval; nothing was written. Read it again and retry.`);
+      return { target, mode: 0o666, exists: false };
+    }
+  };
+
+  const first = targetFor();
+  const temp = path.join(path.dirname(first.target), `.deepcode-${process.pid}-${randomBytes(8).toString('hex')}.tmp`);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(temp, 'wx', first.mode);
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    const latest = targetFor();
+    if (latest.target !== first.target || latest.exists !== first.exists) throw new ToolError(`Path "${input}" changed while it was being written; nothing was committed.`);
+    fs.renameSync(temp, first.target);
+    return first.target;
+  } catch (error) {
+    if (fd !== undefined) fs.closeSync(fd);
+    fs.rmSync(temp, { force: true });
+    throw error;
   }
 }
 
@@ -636,9 +689,9 @@ export const editFileTool: ToolDef<EditArgs> = {
   },
   async execute(args, rt) {
     const c = computeEdit(rt.cwd, args);
-    fs.writeFileSync(c.abs, c.finalContent, 'utf8');
+    const abs = atomicWriteInside(rt.cwd, args.path, c.finalContent, c.beforeRaw);
     const stats = summarizeDiff(c.beforeLf, c.afterLf, 3);
-    rt.onFileEdited?.(c.abs, c.beforeRaw, c.finalContent);
+    rt.onFileEdited?.(abs, c.beforeRaw, c.finalContent);
     const msg = `Edited ${args.path}: +${stats.add} -${stats.del} line${stats.add + stats.del === 1 ? '' : 's'} (${c.count} match${c.count === 1 ? '' : 'es'} replaced).`;
     return { content: msg, display: `edited ${args.path} · +${stats.add} −${stats.del}`, ok: true };
   },
@@ -722,8 +775,8 @@ export const writeFileTool: ToolDef<WriteArgs> = {
       return { content: `${args.path} already has exactly this content; nothing written.`, display: `write_file ${args.path} · unchanged` };
     }
     fs.mkdirSync(path.dirname(c.abs), { recursive: true });
-    fs.writeFileSync(c.abs, c.content, 'utf8');
-    rt.onFileEdited?.(c.abs, c.beforeRaw, c.content);
+    const abs = atomicWriteInside(rt.cwd, args.path, c.content, c.beforeRaw);
+    rt.onFileEdited?.(abs, c.beforeRaw, c.content);
     const stats = summarizeDiff(c.beforeLf, normalizeLf(c.content), 3);
     const label = c.isNew ? 'Created' : 'Wrote';
     const msg = `${label} ${args.path}: ${stats.add} line${stats.add === 1 ? '' : 's'} added, ${stats.del} removed.${c.converted ? ` The file was ${c.converted} and is now UTF-8.` : ''}`;

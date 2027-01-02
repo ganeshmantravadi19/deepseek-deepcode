@@ -54,6 +54,10 @@ export interface ToolDef<A = any> {
   kind: 'read' | 'write' | 'exec' | 'memory';
   /** When true the agent asks the user before executing (unless session-allowed). */
   confirm: boolean;
+  /** Why this call needs approval although the tool as a whole does not, or null. */
+  mustAsk?: (args: A) => string | null;
+  /** What "always allow" covers for this call, such as one website; the whole tool when left out. */
+  allowAs?: (args: A) => string;
   summarize: (args: A) => string;
   preview?: (args: A, rt: ToolRuntime) => Promise<ToolPreview | null>;
   execute: (args: A, rt: ToolRuntime) => Promise<ToolResult>;

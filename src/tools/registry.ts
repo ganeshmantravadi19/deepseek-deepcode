@@ -137,19 +137,30 @@ export const loadToolsTool: ToolDef<{ toolsets?: string[] }> = {
       for (const name of known) {
         const members = toolNamesIn(name);
         const mark = active.has(name) ? 'active' : 'available';
-        lines.push(`  ${name.padEnd(11)} [${mark}] ${TOOLSETS[name]} — ${members.length} tool(s)`);
+        lines.push(`  ${name.padEnd(11)} [${mark}] ${LAZY.get(name)?.about ?? TOOLSETS[name]} — ${members.length || !LAZY.has(name) ? `${members.length} tool(s)` : 'starts when loaded'}`);
       }
       lines.push('', 'Core tools are always active. "plugins" lists tools from installed plugins. Use "all" to activate every toolset at once.');
       return { content: lines.join('\n'), display: `load_tools · ${active.size} active toolset${active.size === 1 ? '' : 's'}`, ok: true };
     }
     const unknown = requested.filter((n) => n !== 'all' && !known.includes(n));
-    const toActivate = requested.includes('all') ? known : requested.filter((n) => known.includes(n));
-    const newly = ctrl.activate(toActivate);
+    // "all" means what costs nothing to have; a browser or phone server starts only by its own name.
+    const wanted = [...new Set(requested.includes('all') ? [...known.filter((n) => !LAZY.has(n)), ...requested.filter((n) => LAZY.has(n))] : requested.filter((n) => known.includes(n)))];
     const lines: string[] = [];
+    const failed = new Set<string>();
+    for (const name of wanted) {
+      try {
+        await startLazyGroup(name);
+      } catch (e) {
+        failed.add(name);
+        lines.push(`${name} did not start: ${(e as Error).message}. Tell the user; do not look for a way around it.`);
+      }
+    }
+    const toActivate = wanted.filter((n) => !failed.has(n));
+    const newly = ctrl.activate(toActivate);
     if (newly.length) lines.push(`Activated ${toActivate.join(', ')} — ${newly.length} tool(s) available on your next request: ${newly.join(', ')}`);
     else if (toActivate.length) lines.push(`Toolset(s) ${toActivate.join(', ')} already active.`);
     if (unknown.length) lines.push(`Unknown toolset(s): ${unknown.join(', ')}. Available: ${known.join(', ')} (or "all").`);
-    return { content: lines.join('\n'), display: `load_tools · activated ${toActivate.join(', ') || '(none)'}`, ok: true };
+    return { content: lines.join('\n'), display: `load_tools · activated ${toActivate.join(', ') || '(none)'}`, ok: failed.size === 0 };
   },
 };
 
@@ -347,15 +358,48 @@ const GROUP_OF: Record<string, string> = {
   ml_metrics: 'ml', ml_split: 'ml', ml_guide: 'ml', dl_architect: 'ml', dl_guide: 'ml',
 };
 
+/** Groups of tools whose MCP server starts only when the group is loaded. */
+const LAZY = new Map<string, { about: string; start: () => Promise<string[]>; running?: Promise<string[]> }>();
+
+/** False when the name cannot be a group: taken, or not a plain word. */
+export function addLazyGroup(name: string, about: string, start: () => Promise<string[]>): boolean {
+  if (!/^[a-z][a-z0-9-]{1,30}$/.test(name) || name === 'all' || Object.hasOwn(TOOLSETS, name) || LAZY.has(name)) return false;
+  LAZY.set(name, { about, start });
+  return true;
+}
+
+export function removeLazyGroup(name: string): void {
+  LAZY.delete(name);
+}
+
+export function lazyGroups(): Array<{ name: string; about: string }> {
+  return [...LAZY].map(([name, g]) => ({ name, about: g.about }));
+}
+
+/** Start the server of a group once; after a failure it may be tried again. */
+async function startLazyGroup(name: string): Promise<void> {
+  const group = LAZY.get(name);
+  if (!group) return;
+  group.running ??= group.start();
+  try {
+    await group.running;
+  } catch (e) {
+    group.running = undefined;
+    throw e;
+  }
+}
+
 /** Which toolset a tool belongs to: a named group, 'plugins', or '' (load_tools, always on). */
 export function toolsetOf(name: string): string {
-  if (OWNERS.has(name)) return 'plugins';
+  const owner = OWNERS.get(name);
+  if (owner?.startsWith('mcp:') && LAZY.has(owner.slice(4))) return owner.slice(4);
+  if (owner) return 'plugins';
   if (name === 'load_tools') return '';
   return GROUP_OF[name] ?? '';
 }
 
 export function toolsetNames(): string[] {
-  return Object.keys(TOOLSETS).sort();
+  return [...Object.keys(TOOLSETS), ...LAZY.keys()].sort();
 }
 
 export function toolNamesIn(toolset: string): string[] {

@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ToolRuntime } from '../src/tools/types.ts';
-import { editFileTool, listDirTool, readFileTool, searchFilesTool, writeFileTool } from '../src/tools/fs-tools.ts';
-import { runCommandTool } from '../src/tools/shell.ts';
+import { atomicWriteInside, editFileTool, listDirTool, readFileTool, searchFilesTool, writeFileTool } from '../src/tools/fs-tools.ts';
+import { emptyFailureSummary, runCommandTool } from '../src/tools/shell.ts';
 import { evaluateMath } from '../src/tools/math.ts';
 import { dijkstra, factorize, isPrime, kruskal, lcsLength, levenshtein, tarjanScc, topoSort, zFunction } from '../src/tools/algo.ts';
 import { rocAuc } from '../src/tools/ml.ts';
@@ -79,10 +79,34 @@ test('fs: edit_file preserves CRLF files', async () => {
   }
 });
 
-test('shell: run_command returns exit code and output', async () => {
+test('fs: atomic writes refuse concurrent changes and stay inside the workspace', () => {
+  const dir = tmpdir();
+  const file = path.join(dir, 'a.txt');
+  fs.writeFileSync(file, 'before');
+  assert.equal(atomicWriteInside(dir, 'a.txt', 'after', 'before'), file);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'after');
+  fs.writeFileSync(file, 'changed elsewhere');
+  assert.throws(() => atomicWriteInside(dir, 'a.txt', 'overwrite', 'after'), /changed after it was read/);
+  const outside = tmpdir();
+  fs.writeFileSync(path.join(outside, 'secret.txt'), 'secret');
+  fs.symlinkSync(outside, path.join(dir, 'out'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => atomicWriteInside(dir, 'out/secret.txt', 'stolen', 'secret'), /outside the working directory/);
+  assert.equal(fs.readFileSync(path.join(outside, 'secret.txt'), 'utf8'), 'secret');
+});
+
+test('shell: run_command returns exit code and output', async (t) => {
   const dir = tmpdir();
   try {
-    const ok = await runCommandTool.execute({ command: 'node -e "console.log(\'hello-shell\')"' }, rt(dir));
+    let ok: { ok?: boolean; content: string };
+    try {
+      ok = await runCommandTool.execute({ command: 'node -e "console.log(\'hello-shell\')"' }, rt(dir));
+    } catch (e) {
+      if (/spawn EPERM/.test((e as Error).message)) {
+        t.skip('the environment blocks subprocess creation');
+        return;
+      }
+      throw e;
+    }
     assert.equal(ok.ok, true);
     assert.match(ok.content, /exit code 0/);
     assert.match(ok.content, /hello-shell/);
@@ -95,6 +119,13 @@ test('shell: run_command returns exit code and output', async () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('shell: empty nonzero exit has a user-visible summary', () => {
+  const summary = emptyFailureSummary({ code: 255, signal: null, timedOut: false, cancelled: false, output: '' });
+  assert.match(summary, /exit code 255/);
+  assert.match(summary, /produced no output/);
+  assert.equal(emptyFailureSummary({ code: 0, signal: null, timedOut: false, cancelled: false, output: '' }), '');
 });
 
 test('math: exact rational evaluation', () => {

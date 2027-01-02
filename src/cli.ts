@@ -11,6 +11,7 @@ import { App } from './app.ts';
 import { initColor, setColorEnabled, visibleText } from './ansi.ts';
 import { loadConfig } from './config.ts';
 import { McpManager, type McpServerSpec } from './mcp.ts';
+import { mcpCommand } from './mcp-presets.ts';
 import { serveMcp } from './mcp-server.ts';
 import { bundledPluginDir, describePlugin, installPlugin, loadPlugins, pluginAliases, readDisabled, removePlugin, trustProjectPlugins, untrustProjectPlugins, writeDisabled } from './plugins.ts';
 import { applyInstructionOverrides } from './prompt.ts';
@@ -28,6 +29,7 @@ Usage:
   deepcode --continue          go on with the last conversation in this folder
   deepcode --resume            choose an earlier conversation of this folder
   deepcode -p --json "prompt"  one-shot with a JSON result (for scripts and SDKs)
+  deepcode mcp add <name>      set up a browser or phone: playwright, edge, chrome, phone (also: mcp list, mcp remove)
   deepcode mcp-serve [options] work for another agent: an MCP server on stdin/stdout. Claude Code:
                                claude mcp add deepcode -- deepcode mcp-serve   (Windows: … -- cmd /c deepcode mcp-serve)
                                Antigravity: agy mcp add deepcode deepcode mcp-serve
@@ -288,6 +290,15 @@ async function main(): Promise<void> {
       await pluginsCommand(rawArgs.slice(1));
     } catch (e) {
       process.stderr.write(`deepcode plugins: ${(e as Error).message}\n`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (rawArgs[0] === 'mcp') {
+    try {
+      process.stdout.write(mcpCommand(rawArgs.slice(1)).join('\n') + '\n');
+    } catch (e) {
+      process.stderr.write(`deepcode mcp: ${visibleText((e as Error).message)}\n`);
       process.exitCode = 1;
     }
     return;

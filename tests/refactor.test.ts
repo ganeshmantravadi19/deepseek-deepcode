@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { maskCode, moveCodeTool, planMove, planRename, renameCodeTool } from '../src/tools/refactor.ts';
 
 function project(t: TestContext, files: Record<string, string>): string {
@@ -19,7 +20,7 @@ const read = (cwd: string, f: string): string => fs.readFileSync(path.join(cwd, 
 const run = (cwd: string, f: string): string => {
   const r = spawnSync(process.execPath, [f], { cwd, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  return r.stdout.trim();
+  return stripVTControlCharacters(r.stdout).trim();
 };
 /** Every file, to show that a refusal wrote nothing. */
 const state = (cwd: string): string => JSON.stringify(fs.readdirSync(cwd, { recursive: true }).map(String).sort().map((f) => [f, fs.statSync(path.join(cwd, f)).isFile() ? read(cwd, f) : '']));

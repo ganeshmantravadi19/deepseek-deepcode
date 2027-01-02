@@ -106,6 +106,19 @@ test('llm: streamChat accumulates reasoning, content, tool-call deltas and usage
   assert.ok(Array.isArray(body.tools));
 });
 
+test('llm: rejects an oversized SSE line instead of retaining it indefinitely', async () => {
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(enc.encode(`data: ${'x'.repeat(2 * 1024 * 1024 + 1)}`));
+      controller.close();
+    },
+  }));
+  await assert.rejects(
+    streamChat({ apiUrl: 'https://api.example.test', apiKey: 'k', model: 'm', messages: [{ role: 'user', content: 'hi' }], thinking: false, maxTokens: 20, fetchImpl: (async () => response) as typeof fetch }),
+    /SSE line larger than 2 MiB/,
+  );
+});
+
 test('llm: retries transient 503 and falls back when stream_options is rejected', async () => {
   let attempt = 0;
   const bodies: Array<Record<string, unknown>> = [];

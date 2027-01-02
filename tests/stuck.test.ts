@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Agent, type ApprovalRequest, type HandoverRequest } from '../src/agent.ts';
 import { loadConfig } from '../src/config.ts';
-import { brokenAfter, editWarnings, moveHint } from '../src/small.ts';
+import { brokenAfter, editWarnings, failedCount, moveHint } from '../src/small.ts';
 
 const LOCAL = { DEEPCODE_API_URL: 'http://localhost:11434/v1/chat/completions', DEEPCODE_MODEL: 'qwen2.5:3b' };
 const KEY = 'sk-0123456789abcdef';
@@ -37,6 +37,10 @@ function models(cwd: string, small: unknown[], large: unknown[] = [], env: Recor
 const START = 'export const f = (x) => 0;\n';
 const FILES = { 'a.mjs': START, 'a.test.mjs': "import { test } from 'node:test';\nimport assert from 'node:assert';\nimport { f } from './a.mjs';\nfor (const [x, y] of [[1, 2], [2, 4], [3, 6]]) test('t' + x, () => assert.equal(f(x), y));\n" };
 const body = (expr: string): string => `export const f = (x) => ${expr};\n`;
+
+test('failedCount reads coloured Node test summaries', () => {
+  assert.equal(failedCount('\u001b[32mℹ tests 3\u001b[39m\n\u001b[32mℹ pass 2\u001b[39m\n\u001b[33mℹ fail 1\u001b[39m'), 1);
+});
 
 test('attempts: each starts from the same files, and the one with the fewest failing tests stays', async (t) => {
   const cwd = project(t, FILES);
