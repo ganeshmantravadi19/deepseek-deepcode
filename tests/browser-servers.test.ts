@@ -21,7 +21,7 @@ fs.appendFileSync(${JSON.stringify(started)}, 'x');
 const tools = ['open', 'look', 'picture', 'danger'].map((name) => ({ name, description: 'A tool called ' + name, inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } }));
 process.stdin.on('end', () => setTimeout(() => { fs.writeFileSync(${JSON.stringify(started)} + '-closed', ''); process.exit(0); }, 300));
 rl.createInterface({ input: process.stdin }).on('line', (line) => {
-  const m = JSON.parse(line); if (m.id === undefined) return;
+  const m = JSON.parse(line); if (m.id === undefined || process.argv[2] === 'silent') return;
   const result = m.method === 'tools/list' ? { tools } : m.method === 'tools/call' ? { content: [m.params.name === 'picture' ? { type: 'image', data: Buffer.from('PNGDATA').toString('base64'), mimeType: 'image/png' } : { type: 'text', text: 'did ' + m.params.name }] } : { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '1' } };
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');
 });`,
@@ -79,9 +79,9 @@ test('a server gets the time to close its browser', async () => {
 });
 
 test('a server that is still starting when MCP is closed leaves nothing behind', async () => {
-  await withServers({ web8: entry() }, async (m) => {
+  await withServers({ web8: entry({}, ['silent']) }, async (m) => {
     const loading = loadToolsTool.execute({ toolsets: ['web8'] }, control().rt);
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 20)); // it never answers, so it is still starting
     await m.closeAll();
     assert.equal((await loading).ok, false);
     assert.equal(getTool('web8_open'), undefined);
