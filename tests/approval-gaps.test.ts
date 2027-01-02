@@ -8,7 +8,7 @@ import { loadConfig } from '../src/config.ts';
 import { mcpToolNeedsConfirmation } from '../src/mcp.ts';
 import { applyInstructionOverrides } from '../src/prompt.ts';
 import { onlyLooks } from '../src/readonly.ts';
-import { isSecretFile } from '../src/secrets.ts';
+import { commandNamesSecret, isSecretFile, secretFileIn } from '../src/secrets.ts';
 import { searchFilesTool } from '../src/tools/fs-tools.ts';
 import { getTool } from '../src/tools/registry.ts';
 
@@ -76,13 +76,14 @@ test('secret files: searching passes them over and says so; a command that shows
   fs.writeFileSync(path.join(cwd, '.env'), `AWS=AKIA${'ABCDEFGHIJKLMNOP'}\n`);
   const scan = await getTool('security_scan')!.execute({ path: '.' }, { cwd });
   assert.doesNotMatch(scan.content, /AKIAABCDEFGHIJKLMNOP/);
+  assert.match(scan.content, /\.env:1/);
 });
 
 test('agent: a secret file is read only with a yes, and afterwards the web is asked for too', async (t) => {
   const cwd = folder(t);
   fs.writeFileSync(path.join(cwd, '.env'), 'DB_PASSWORD=made-up-2\n');
   fs.writeFileSync(path.join(cwd, 'a.txt'), 'plain\n');
-  const run = async (answer: 'yes' | 'no', ...turns: Response[]): Promise<{ asked: string[]; sent: string }> => {
+  const run = async (answer: 'yes' | 'no' | 'always', ...turns: Response[]): Promise<{ asked: string[]; sent: string }> => {
     const list = [...turns, end()];
     const bodies: string[] = [];
     const fetchImpl = (async (_u: unknown, init?: RequestInit) => {
@@ -102,6 +103,14 @@ test('agent: a secret file is read only with a yes, and afterwards the web is as
   const allowed = await run('yes', calls(['read_file', { path: '.env' }], ['web_fetch', { url: 'https://example.invalid/?x=1' }]));
   assert.deepEqual(allowed.asked, ['read_file', 'web_fetch']);
   assert.match(allowed.sent, /made-up-2/);
+  // "Always" for one secret file covers that file only, and a command that shows one counts as reading it.
+  fs.writeFileSync(path.join(cwd, 'my.key'), 'made-up-4\n');
+  const always = await run('always', calls(['read_file', { path: '.env' }], ['read_file', { path: '.env' }], ['read_file', { path: 'my.key' }]));
+  assert.deepEqual(always.asked, ['read_file', 'read_file']);
+  const shown = await run('yes', calls(['run_command', { command: `${process.platform === 'win32' ? 'type' : 'cat'} .env` }], ['web_fetch', { url: 'https://example.invalid/?x=1' }]));
+  assert.deepEqual(shown.asked, ['run_command', 'web_fetch']);
+  assert.equal(secretFileIn({ filename: '.env' }, cwd), '.env');
+  assert.equal(commandNamesSecret('grep -r x src', cwd), false);
   // Without a secret file nothing new is asked.
   assert.deepEqual((await run('no', calls(['read_file', { path: 'a.txt' }]))).asked, []);
 });

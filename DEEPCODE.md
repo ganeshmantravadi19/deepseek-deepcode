@@ -1,12 +1,12 @@
 # DEEPCODE.md — the standard reference for deepcode
 
-This is the standard reference file for working inside the `deepcode` project, and the format deepcode itself loads as project instructions. It is a superset of `CLAUDE.md`, `GEMINI.md` and `AGENTS.md` (see "The DEEPCODE.md instruction format" below) — `CLAUDE.md` in this repo simply imports this file.
+The reference for working inside the `deepcode` project, in the format deepcode itself loads. It is a superset of `CLAUDE.md`, `GEMINI.md` and `AGENTS.md` (see "The DEEPCODE.md instruction format" below) — `CLAUDE.md` in this repo simply imports this file.
 
 ## The DEEPCODE.md instruction format
 
 `DEEPCODE.md` is what deepcode reads from the working directory (`<cwd>/DEEPCODE.md`), plus `~/.deepcode/DEEPCODE.md` as user-level instructions. It is re-read on **every model request**, so edits take effect mid-session without a restart. Beyond plain Markdown it supports:
 
-- **Front matter** (YAML-style, optional) — sets defaults, in the project's file and in the user's (the project's wins); existing env vars and CLI flags always win:
+- **Front matter** (YAML-style, optional) — sets defaults, in the project's file and in the user's (the project's wins, but it can only lower `max_budget_usd` and `max_iterations`); env vars and CLI flags always win:
 
   ```markdown
   ---
@@ -29,7 +29,7 @@ Implementation: `src/prompt.ts` (`parseInstructionFrontMatter`, `readDeepcodeMd`
 
 ## What this is
 
-`deepcode` is a standalone terminal coding agent powered by DeepSeek: a polished interactive CLI (streamed thinking, live Markdown, coloured diffs, approvals), 78 built-in tools (loaded in groups on demand), a plugin system, persistent task memory, and a Python SDK. It has **zero runtime dependencies** — Node 22.18+ runs the `.ts` sources directly via type stripping (no build step) — and needs only `DEEPSEEK_API_KEY` in the environment. This folder is its own git repo. `sdk/python/` packages the same CLI for PyPI as `deepseek-deepcode`; it is generated from `src/` + `plugins/` by a script (see below). `README.md` is the short start page for users; details are in `docs/`.
+`deepcode` is a standalone terminal coding agent powered by DeepSeek: a polished interactive CLI (streamed thinking, live Markdown, coloured diffs, approvals), 78 built-in tools (loaded in groups on demand), a plugin system, persistent task memory, and a Python SDK. It has **zero runtime dependencies** — Node 22.18+ runs the `.ts` sources directly via type stripping (no build step) — and needs only `DEEPSEEK_API_KEY` in the environment. `sdk/python/` packages the same CLI for PyPI as `deepseek-deepcode`; it is generated from `src/` + `plugins/` by a script (see below). `README.md` is the short start page for users; details are in `docs/`.
 
 ## Commands
 
@@ -42,7 +42,7 @@ node src/cli.ts                           # interactive TUI (requires a TTY)
 node src/cli.ts "fix the tests"           # interactive, first prompt sent immediately
 node src/cli.ts -p "prompt"               # one-shot: print final reply, exit
 node src/cli.ts -p --json "prompt"        # one-shot JSON result (used by SDK and e2e test)
-node src/cli.ts plugins list              # install <name|file> [--project] | remove <name> | enable <name> | disable <name> | trust | untrust
+node src/cli.ts plugins list              # install <name|file> [--project] | remove | enable | disable <name> | trust | untrust; also: mcp list | add | remove <name>
 npm test                                  # node --test "tests/*.test.ts" (no network)
 npm run typecheck                         # tsc --noEmit (devDeps only: typescript, @types/node)
 node --test tests/e2e.test.ts             # one test file; add --test-name-pattern "<regex>"

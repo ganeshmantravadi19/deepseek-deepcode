@@ -78,6 +78,17 @@ test('a server gets the time to close its browser', async () => {
   assert.ok(fs.existsSync(closed), 'it was not killed half way');
 });
 
+test('a server that is still starting when MCP is closed leaves nothing behind', async () => {
+  await withServers({ web8: entry() }, async (m) => {
+    const loading = loadToolsTool.execute({ toolsets: ['web8'] }, control().rt);
+    await new Promise((r) => setTimeout(r, 20));
+    await m.closeAll();
+    assert.equal((await loading).ok, false);
+    assert.equal(getTool('web8_open'), undefined);
+    assert.ok(!m.result!.connected.some((c) => c.name === 'web8'));
+  });
+});
+
 test('looking is free, acting asks, and "always allow" holds for one website', async () => {
   await withServers({ web2: entry() }, async () => {
     await loadToolsTool.execute({ toolsets: ['web2'] }, control().rt);
@@ -170,7 +181,7 @@ test('ready-made servers have a fixed version and send no statistics', () => {
   });
   assert.ok(made.some(([n]) => n === 'phone'));
   const phone = made.find(([n]) => n === 'phone')![1];
-  assert.ok(!phone.allow.some((n) => /elements|screenshot|apps|logs/.test(n)), 'what a phone shows is not read unasked');
+  assert.deepEqual(phone.allow, ['mobile_list_available_devices', 'mobile_get_screen_size', 'mobile_get_orientation'], 'what a phone shows is not read unasked');
   assert.ok(phone.about.length <= 600, 'longer texts are cut');
   for (const [name, e] of made) {
     assert.ok(e.args.some((a) => /@\d+\.\d+\.\d+$/.test(a)), name);

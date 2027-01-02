@@ -180,12 +180,18 @@ def is_secret_file(file: Path) -> bool:
 
 def secret_file_in(args: Dict[str, Any], cwd: Path) -> Optional[str]:
     """The secret file that the arguments of a tool name, or None."""
-    for key in ("path", "file", "paths", "files"):
-        value = args.get(key)
+    for key, value in args.items():
+        if not re.search("file|path", key, re.I):
+            continue
         for v in value if isinstance(value, list) else [value]:
             if isinstance(v, str) and v.strip() and is_secret_file(cwd / v.strip()):
                 return v.strip()
     return None
+
+
+def command_names_secret(command: Any, cwd: Path) -> bool:
+    """Whether a shell command names a secret file, so that its output may show one."""
+    return isinstance(command, str) and any(w and is_secret_file(cwd / w.rstrip("*?")) for w in re.split(r"""[\s"'`;|&<>()=,]+""", command))
 
 
 def evaluate_approval_policy(

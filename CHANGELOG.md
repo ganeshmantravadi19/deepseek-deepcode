@@ -26,7 +26,7 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 ### Security
 - An MCP server can no longer let its own tools run without asking by calling them read-only. Only `"confirm": false` in your own settings does that. This also holds in the Python kit.
 - A project's `DEEPCODE.md` can lower the `max_budget_usd` and `max_iterations` of your own `~/.deepcode/DEEPCODE.md`, but no longer raise them or switch them off.
-- Files that usually hold passwords or keys (`.env`, `.npmrc`, private keys and others) are read only after you agree, and searching passes them over. Once one has been read, the web tools ask too, until the session ends.
+- Files that usually hold passwords or keys (`.env`, `.npmrc`, private keys and others) are read only after you agree, and searching passes them over. Once one has been read, also by a command or a helper, the web tools ask too, until the session ends. "Always allow" holds for that one file.
 - `security_scan` and `code_review` also hide keys that stand without quotation marks.
 - Add a pinned CodeQL workflow and an npm advisory audit to scheduled and change-triggered GitHub checks.
 

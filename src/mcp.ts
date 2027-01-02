@@ -253,7 +253,7 @@ function coverage(toolName: string, args: Record<string, unknown>): string {
       parts.push(args.url.trim());
     }
   }
-  if (typeof args?.device === 'string' && args.device) parts.push(`on ${args.device}`);
+  for (const [k, v] of Object.entries(args ?? {})) if (/device|udid|serial/i.test(k) && typeof v === 'string' && v) parts.push(`on ${v}`);
   if (namesFile(args)) parts.push('with a file');
   return parts.join(' ');
 }
@@ -600,6 +600,7 @@ export class McpManager {
   private readonly connections: McpConnection[] = [];
   private readonly owners: string[] = [];
   private readonly groups: string[] = [];
+  private readonly starting = new Set<McpConnection>();
   private from: { cwd: string; opts: McpOptions } | null = null;
   /** What the last connection gave; null while MCP is switched off. */
   result: McpLoadResult | null = null;
@@ -628,7 +629,9 @@ export class McpManager {
     this.result = { connected, waiting, warnings: discovered.warnings, errors };
 
     for (const spec of discovered.specs) {
-      if (!spec.lazy || !addLazyGroup(spec.name, spec.about || `tools of the MCP server ${spec.name}`, () => this.startLazy(spec, cwd))) {
+      const group = !!spec.lazy && addLazyGroup(spec.name, spec.about || `tools of the MCP server ${spec.name}`, () => this.startLazy(spec, cwd));
+      if (spec.lazy && !group) discovered.warnings.push(`"${spec.name}" starts right away: that name is taken or not a plain word, so it cannot wait until it is needed.`);
+      if (!group) {
         await this.connect(spec, cwd).catch((e: Error) => errors.push({ server: spec.name, message: e.message ?? String(e) }));
         continue;
       }
@@ -648,9 +651,11 @@ export class McpManager {
 
   private async connect(spec: McpServerSpec, cwd: string): Promise<string[]> {
     const conn: McpConnection = spec.url ? new HttpMcpConnection(spec) : new StdioMcpConnection(spec, cwd);
+    this.starting.add(conn);
     try {
       await conn.initialize();
       const remoteTools = await conn.listTools();
+      if (!this.starting.has(conn)) throw new Error('MCP was closed or read again while this server was starting.');
       const defs: ToolDef[] = [];
       for (const rt of remoteTools) {
         if (spec.hide?.includes(rt.name)) continue;
@@ -695,13 +700,16 @@ export class McpManager {
     } catch (e) {
       await conn.close().catch(() => undefined);
       throw e;
+    } finally {
+      this.starting.delete(conn);
     }
   }
 
   async closeAll(): Promise<void> {
     for (const name of this.groups.splice(0)) removeLazyGroup(name);
     for (const owner of this.owners.splice(0)) unregisterOwner(owner);
-    const conns = this.connections.splice(0);
+    const conns = [...this.connections.splice(0), ...this.starting];
+    this.starting.clear();
     await Promise.all(conns.map((c) => c.close().catch(() => undefined)));
   }
 }

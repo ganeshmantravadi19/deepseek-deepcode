@@ -12,7 +12,7 @@ import { gitStatusSummary, type GitStatusSummary } from './gitinfo.ts';
 import { Jobs } from './jobs.ts';
 import { loadHooks, runHooks, type Hook, type HookAnswer, type HookEvent } from './hooks.ts';
 import { onlyLooks } from './readonly.ts';
-import { SENDS_OUT, secretFileIn } from './secrets.ts';
+import { commandNamesSecret, SENDS_OUT, secretFileIn } from './secrets.ts';
 import type { Conversation } from './sessions.ts';
 import { buildSystemPrompt } from './prompt.ts';
 import { defaultFlags, streamChat, isAbortError, LlmError, type ChatMessage, type ToolCall } from './llm.ts';
@@ -535,6 +535,7 @@ export class Agent {
   private async explore(task: string, signal: AbortSignal): Promise<{ text: string; steps: number; ok: boolean }> {
     const other = new Agent({ config: { ...this.config, handover: undefined }, cwd: this.cwd, fetchImpl: this.fetchImpl });
     other.explores = true;
+    other.secretRead = this.secretRead;
     const stop = (): void => other.cancel();
     signal.addEventListener('abort', stop, { once: true });
     let text = '';
@@ -549,6 +550,7 @@ export class Agent {
       return { text: ok ? text : `Not finished (${outcome.error ?? outcome.status}).${text ? ` Its last words:\n${text}` : ''}`, steps, ok };
     } finally {
       signal.removeEventListener('abort', stop);
+      this.secretRead ||= other.secretRead;
       this.usage = addUsage(this.usage, other.usage);
       this.exploredUsage = addUsage(this.exploredUsage, other.usage);
     }
@@ -637,6 +639,7 @@ export class Agent {
       }
       return { ...outcome, handedTo: larger.model };
     } finally {
+      this.secretRead ||= helper.secretRead;
       this.handoverUsage = addUsage(this.handoverUsage, helper.usage);
       this.helper = null;
       this.onProgress?.();
@@ -660,12 +663,14 @@ export class Agent {
    * Puts files back to an earlier state of this turn. It asks like any other write. Files that someone else changed in the
    * meantime are left alone.
    */
-  /** A tool that runs without asking asks after all when it would show the model a secret file, or reach the web once one has been read. */
+  /** A tool that runs without asking asks after all when it would show the model a secret file, or reach the web once one has been read. "Always allow" then counts for that file only, or for the web after a secret file. */
   private guarded(def: ToolDef, args: Record<string, unknown>): ToolDef {
-    if (def.confirm) return def;
-    const secret = secretFileIn(args, this.cwd);
-    const why = secret ? `"${secret}" may hold passwords or keys. What is read goes to the model.` : this.secretRead && SENDS_OUT.has(def.name) ? 'A file that may hold passwords or keys was read in this session, and this sends text to the web.' : (def.mustAsk?.(args) ?? '');
-    return why ? { ...def, confirm: true, preview: async () => ({ kind: 'note', title: def.name, body: `${why}\n${JSON.stringify(args)}` }) } : def;
+    const secret = def.kind === 'write' ? null : secretFileIn(args, this.cwd);
+    const web = this.secretRead && SENDS_OUT.has(def.name);
+    const allowAs = secret ? () => `${def.name} with ${secret}` : web ? () => `${def.name} after a secret file` : def.allowAs;
+    if (def.confirm) return allowAs === def.allowAs ? def : { ...def, allowAs };
+    const why = secret ? `"${secret}" may hold passwords or keys. What is read goes to the model.` : web ? 'A file that may hold passwords or keys was read in this session, and this sends text to the web.' : (def.mustAsk?.(args) ?? '');
+    return why ? { ...def, confirm: true, allowAs, preview: async () => ({ kind: 'note', title: def.name, body: `${why}\n${JSON.stringify(args)}` }) } : def;
   }
 
   private get policy(): ApprovalPolicy {
@@ -1256,7 +1261,7 @@ export class Agent {
             recordResult(call, def, args, { content: 'Cancelled by the user.', display: `${def.name} cancelled`, ok: false });
             return finishCancelled(ci + 1);
           }
-          if (secret && result.ok !== false) this.secretRead = true;
+          if ((secret && result.ok !== false) || commandNamesSecret(args.command, this.cwd)) this.secretRead = true;
           // Nobody was asked, so the screen has not shown the command yet.
           if (looks) result.display = `${String(args.command).trim()} · ${(result.display ?? '').replace(/^run_command\s*(·\s*)?/, '')}`;
           if (def.name === 'run_command' && result.ok === false) thinkNext = true;

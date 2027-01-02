@@ -300,6 +300,44 @@ class NativePythonAndStreamingTests(unittest.TestCase):
             finally:
                 srv.close()
 
+    def test_always_covers_one_secret_file_and_lazy_servers_wait(self) -> None:
+        """"Always" holds for one secret file, a command that shows one counts as reading it, and a waiting server is not started."""
+        (self.dir / ".env").write_text("A=1\n", encoding="utf-8")
+        (self.dir / "my.key").write_text("B=2\n", encoding="utf-8")
+        wanted = [("read_file", {"path": ".env"}), ("read_file", {"path": ".env"}), ("read_file", {"path": "my.key"})]
+
+        def script(body: Dict[str, Any], _call_no: int) -> List[Any]:
+            if any(m.get("role") == "tool" for m in body["messages"]):
+                return [{"choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]}]
+            return [{"choices": [{"delta": {"tool_calls": [{"index": i, "id": f"s{i}", "function": {"name": n, "arguments": json.dumps(a)}} for i, (n, a) in enumerate(wanted)]}, "finish_reason": "tool_calls"}]}]
+
+        def run(answer: Any) -> List[str]:
+            srv = _MockDeepSeekServer(script)
+            asked: List[str] = []
+            try:
+                DeepCode(
+                    cwd=str(self.dir),
+                    api_key="sk-test",
+                    env={"DEEPCODE_API_URL": srv.url, "DEEPCODE_HOME": str(self.dir / "home")},
+                    backend="python",
+                    on_approval=lambda name, args, *rest: asked.append(name) or (answer if name != "web_fetch" else False),
+                ).run("look")
+            finally:
+                srv.close()
+            return asked
+
+        self.assertEqual(run("always"), ["read_file", "read_file"])
+        show = "type" if sys.platform == "win32" else "cat"
+        wanted = [("run_command", {"command": f"{show} .env"}), ("web_fetch", {"url": "https://example.invalid/"})]
+        self.assertEqual(run(True), ["run_command", "web_fetch"])
+        from deepseek_deepcode.mcp import McpClientManager, normalize_mcp_configs
+
+        env = {"DEEPCODE_HOME": str(self.dir / "home")}
+        specs, _ = normalize_mcp_configs({"later": {"command": "no-such-program", "start": "when-needed"}}, self.dir, env)
+        tools, warnings = asyncio.run(McpClientManager().connect_all(specs, self.dir, env, set()))
+        self.assertEqual((tools, len(warnings)), ([], 1))
+        self.assertIn("waits until it is needed", warnings[0])
+
     def test_scoped_approvals_command_allowlist_and_hitl_callback(self) -> None:
         self.assertTrue(is_command_allowed("pytest -q tests/", ["pytest", "ruff", "git diff"]))
         self.assertTrue(is_command_allowed("git diff --stat", ["pytest", "ruff", "git diff"]))
