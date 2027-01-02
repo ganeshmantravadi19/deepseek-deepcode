@@ -6,6 +6,8 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 ## [Unreleased]
 
+## [1.5.0] — 2027-01-02
+
 ### Added
 
 - Use real websites and phones: `deepcode mcp add playwright`, `edge`, `chrome` or `phone` sets up the MCP servers of Microsoft, Google and Mobile Next, each with a fixed version and usage statistics switched off. The browser has a window and a profile of its own.
@@ -169,6 +171,7 @@ First stable release of deepcode as the `deepseek-deepcode` package (command: `d
 - `DEEPCODE.md` instruction format with `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` fallback.
 - Python SDK (`deepseek-deepcode` on PyPI) bundling the same CLI.
 
+[1.5.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.5.0
 [1.4.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.4.0
 [1.3.1]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.3.1
 [1.3.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.3.0

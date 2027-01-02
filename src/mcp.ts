@@ -63,6 +63,7 @@ interface McpConnection {
 
 const MCP_PROTOCOL_VERSION = '2024-11-05';
 const DEFAULT_MCP_TIMEOUT_MS = 30_000;
+const CLOSE_GRACE_MS = 3000;
 const MAX_MCP_MESSAGE_BYTES = 8 * 1024 * 1024;
 
 /** Read an MCP HTTP body with a hard byte cap; Content-Length is only an early rejection hint. */
@@ -474,12 +475,15 @@ class StdioMcpConnection implements McpConnection {
     if (this.child) {
       const c = this.child;
       this.child = null;
+      // The end of its input tells a server to stop; a browser then saves its sign-ins. Only one that does not stop is killed.
       try {
         c.stdin?.end();
       } catch {
         // ignore
       }
-      killTree(c);
+      const gone = (): boolean => c.exitCode !== null || c.signalCode !== null;
+      for (const until = Date.now() + CLOSE_GRACE_MS; !gone() && Date.now() < until; ) await new Promise((r) => setTimeout(r, 50));
+      if (!gone()) killTree(c);
     }
   }
 }

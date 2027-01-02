@@ -35,8 +35,8 @@ Implementation: `src/prompt.ts` (`parseInstructionFrontMatter`, `readDeepcodeMd`
 
 ```bash
 npm run build                             # tsc -p tsconfig.build.json → dist/*.js (the npm `bin` is dist/cli.js; Node refuses type stripping inside node_modules)
-npm run check; npm pack                   # prepack builds dist/ + runs typecheck + tests, then makes deepseek-deepcode-1.4.0.tgz (files: dist/, plugins/, README, CHANGELOG, DEEPCODE.md, docs/, LICENSE)
-npm install -g ./deepseek-deepcode-1.4.0.tgz   # global install of the npm package (name deepseek-deepcode; command `deepcode`; `npm` name `deepcode` is taken)
+npm run check; npm pack                   # prepack builds dist/ + runs typecheck + tests, then makes deepseek-deepcode-1.5.0.tgz (files: dist/, plugins/, README, CHANGELOG, DEEPCODE.md, docs/, LICENSE)
+npm install -g ./deepseek-deepcode-1.5.0.tgz   # global install of the npm package (name deepseek-deepcode; command `deepcode`; `npm` name `deepcode` is taken)
 .\install.ps1  /  ./install.sh               # pack + global install + verify helper scripts
 node src/cli.ts                           # interactive TUI (requires a TTY)
 node src/cli.ts "fix the tests"           # interactive, first prompt sent immediately
@@ -49,7 +49,7 @@ node --test tests/e2e.test.ts             # one test file; add --test-name-patte
 node scripts/check-version.mjs            # fails unless every file that states the version agrees
 node scripts/demo.ts --plain              # static render of the UI components (layout check)
 cd sdk/python && python scripts/sync_node.py && PYTHONPATH=src python -m unittest discover -s tests
-cd sdk/python && python -m pip wheel . --no-deps -w dist   # builds dist/deepseek_deepcode-1.4.0-py3-none-any.whl
+cd sdk/python && python -m pip wheel . --no-deps -w dist   # builds dist/deepseek_deepcode-1.5.0-py3-none-any.whl
 ```
 
 Env vars and flags: `docs/usage.md` lists them all. Used most here: `DEEPSEEK_API_KEY` (required, except for a model on this computer), `DEEPCODE_MODEL`, `DEEPCODE_THINKING` (`enabled`|`disabled`|`check`), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000), `DEEPCODE_TOOLSETS` (default `core,plugins`), `DEEPCODE_API_URL`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_HANDOVER` (`0` = never offer), `DEEPCODE_HANDOVER_URL`, `DEEPCODE_MAX_BUDGET_USD`.

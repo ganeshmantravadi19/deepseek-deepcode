@@ -19,6 +19,7 @@ fs.writeFileSync(
 if (process.argv[2] === 'broken') process.exit(3);
 fs.appendFileSync(${JSON.stringify(started)}, 'x');
 const tools = ['open', 'look', 'picture', 'danger'].map((name) => ({ name, description: 'A tool called ' + name, inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } }));
+process.stdin.on('end', () => setTimeout(() => { fs.writeFileSync(${JSON.stringify(started)} + '-closed', ''); process.exit(0); }, 300));
 rl.createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line); if (m.id === undefined) return;
   const result = m.method === 'tools/list' ? { tools } : m.method === 'tools/call' ? { content: [m.params.name === 'picture' ? { type: 'image', data: Buffer.from('PNGDATA').toString('base64'), mimeType: 'image/png' } : { type: 'text', text: 'did ' + m.params.name }] } : { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fake', version: '1' } };
@@ -66,6 +67,15 @@ test('a browser server starts only when its group is loaded, once', async () => 
   assert.equal(getTool('web1_open'), undefined);
   assert.deepEqual(lazyGroups(), []);
   assert.doesNotMatch(buildSystemPrompt(dir), /web1/);
+});
+
+test('a server gets the time to close its browser', async () => {
+  const closed = `${started}-closed`;
+  fs.rmSync(closed, { force: true });
+  await withServers({ web6: entry() }, async () => {
+    await loadToolsTool.execute({ toolsets: ['web6'] }, control().rt);
+  });
+  assert.ok(fs.existsSync(closed), 'it was not killed half way');
 });
 
 test('looking is free, acting asks, and "always allow" holds for one website', async () => {
