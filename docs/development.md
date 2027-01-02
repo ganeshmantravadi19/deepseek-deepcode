@@ -67,7 +67,7 @@ tests/            node --test: documents, data, render, diff, task memory + DEEP
 docs/             the pages the README links to
 DEEPCODE.md       the standard reference (deepcode's own instruction file; CLAUDE.md imports it)
 site/             the website
-scripts/          version check, screen demo, single-file build (experiment)
+scripts/          version check, site check (+ artifact sync), screen demo, single-file build (experiment)
 sdk/python/       deepseek-deepcode (pyproject, bundled node CLI, tests)
 ```
 
@@ -87,5 +87,12 @@ GitHub Actions publishes to npm and PyPI from a version tag. The steps are in [D
 ## Website
 
 `site/index.html` is a self-contained page with no build step: open it directly, or run `python -m http.server` in `site/`. A push to `main` that changes `site/` deploys it to [GitHub Pages](https://ganeshmantravadi19.github.io/deepseek-deepcode/) through `.github/workflows/pages.yml`. `site/artifact.html` is the same page without the outer HTML skeleton, for claude.ai artifacts. Neither is in the npm package.
+
+`npm run check:site` (also run by `npm run check` and therefore by CI and `npm pack`) compares the page with the code it describes: the tool count in the heading and the tool catalogue against `src/tools/registry.ts`, every bundled plugin with its tools and skills against `plugins/`, copy buttons against the commands they sit beside, the install package names, the minimum Node version, `#anchors`, aria references and the depth rail, remote assets (Google Fonts only) and key-like strings. It also fails when `site/artifact.html` differs from `site/index.html` from `<style>` onward. The workflow for a change:
+
+1. Edit `site/index.html` (the page and its inline CSS/JS; the demo in the hero is an interactive script at the bottom).
+2. `node scripts/check-site.mjs --sync` copies the page into `site/artifact.html`, keeping its claude.ai head. Commit both files.
+3. Look at the result in a browser: open `site/index.html`, or run `page_check` on it (deepcode's own tool) to check for script errors, overflow on a phone and the interactive keys `y`/`n`/`a`/`e`.
+4. `npm run check:site` must pass. Adding or removing a tool means updating the heading number (written as words, e.g. "Seventy-nine") and the catalogue row in the same change; adding a bundled plugin means adding its line with its tool and skill names.
 
 [Back to the README](../README.md)

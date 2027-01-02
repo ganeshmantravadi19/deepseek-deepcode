@@ -64,6 +64,13 @@ export function capOutput(text: string): string {
   );
 }
 
+/** A failed command with no transcript needs an explicit, honest summary for the user and model. */
+export function emptyFailureSummary(result: Pick<Captured, 'code' | 'signal' | 'timedOut' | 'cancelled' | 'output'>): string {
+  if (result.code === 0 || result.timedOut || result.cancelled || result.output.trim()) return '';
+  const status = result.code === null ? `signal ${result.signal ?? 'unknown'}` : `exit code ${result.code}`;
+  return `Command failed with ${status} and produced no output, so it gave no diagnostic details.`;
+}
+
 interface RunArgs {
   command: string;
   timeout_ms?: number;
@@ -109,12 +116,13 @@ async function finished(tool: string, command: string, timeoutMs: number, begin:
     if (r.cancelled) notes.push('cancelled by user');
     if (r.background) notes.push('a background program it started may still be running; its later output is not captured');
     const header = [r.code === null ? `exit ${r.signal ?? 'unknown'}` : `exit code ${r.code}`, fmtDuration(r.ms), ...notes].join(' · ');
-    const body = r.output.trim() === '' ? '(no output)' : capOutput(r.output.replace(/\s+$/, ''));
+    const summary = emptyFailureSummary(r);
+    const body = r.output.trim() === '' ? (summary || '(no output)') : capOutput(r.output.replace(/\s+$/, ''));
     // Quoting breaks inline scripts, above all in cmd.exe; models then try variant after variant.
     const hint = r.code !== 0 && /\b(python[\d.]*|py|node)(\.exe)?"?\s[^|&]*-(c|e|p)\s/i.test(command) && /SyntaxError/.test(r.output) ? '\nThe quoting of an inline script often breaks like this. Write the script to a file with write_file and run that file.' : '';
     return {
       content: `[${header}]\n${r.dropped > 0 ? `… [${r.dropped} earlier characters dropped] …\n` : ''}${body}${hint}`,
-      display: r.cancelled ? `${tool} cancelled · ${fmtDuration(r.ms)}` : r.timedOut ? `${tool} timed out after ${fmtDuration(timeoutMs)}` : `${tool} · exit ${r.code ?? r.signal ?? '?'} · ${fmtDuration(r.ms)}`,
+      display: r.cancelled ? `${tool} cancelled · ${fmtDuration(r.ms)}` : r.timedOut ? `${tool} timed out after ${fmtDuration(timeoutMs)}` : `${tool} · exit ${r.code ?? r.signal ?? '?'} · ${fmtDuration(r.ms)}${summary ? ' · no output' : ''}`,
       ok: r.code === 0 && !r.timedOut && !r.cancelled,
     };
 }

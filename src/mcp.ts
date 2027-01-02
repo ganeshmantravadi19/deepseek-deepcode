@@ -52,6 +52,40 @@ interface McpConnection {
 
 const MCP_PROTOCOL_VERSION = '2024-11-05';
 const DEFAULT_MCP_TIMEOUT_MS = 30_000;
+const MAX_MCP_MESSAGE_BYTES = 8 * 1024 * 1024;
+
+/** Read an MCP HTTP body with a hard byte cap; Content-Length is only an early rejection hint. */
+export async function readMcpBody(res: Response, limit = MAX_MCP_MESSAGE_BYTES): Promise<string> {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > limit) throw new Error(`MCP response exceeds the ${limit} byte limit`);
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) throw new Error(`MCP response exceeds the ${limit} byte limit`);
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(body);
+}
+
+/** MCP servers cannot grant their own tools permission to run without approval. */
+export function mcpToolNeedsConfirmation(spec: McpServerSpec): boolean {
+  return spec.scope === 'project' || spec.confirm !== false;
+}
 
 function sanitizeToolName(serverName: string, rawName: string): string {
   const clean = (s: string): string =>
@@ -258,6 +292,12 @@ class StdioMcpConnection implements McpConnection {
   }
 
   private onData(chunk: Buffer): void {
+    if (this.buf.length + chunk.length > MAX_MCP_MESSAGE_BYTES) {
+      this.buf = Buffer.alloc(0);
+      this.failAll(new Error(`MCP server "${this.spec.name}" exceeded the ${MAX_MCP_MESSAGE_BYTES} byte message limit`));
+      if (this.child) killTree(this.child);
+      return;
+    }
     this.buf = Buffer.concat([this.buf, chunk]);
     for (;;) {
       // Support Content-Length framed messages as well as standard newline-delimited JSON-RPC.
@@ -272,6 +312,12 @@ class StdioMcpConnection implements McpConnection {
           continue;
         }
         const len = Number(m[1]);
+        if (!Number.isSafeInteger(len) || len < 0 || len > MAX_MCP_MESSAGE_BYTES) {
+          this.buf = Buffer.alloc(0);
+          this.failAll(new Error(`MCP server "${this.spec.name}" declared an invalid or oversized message`));
+          if (this.child) killTree(this.child);
+          return;
+        }
         const bodyStart = headerEnd + 4;
         if (this.buf.length < bodyStart + len) return;
         const payload = this.buf.subarray(bodyStart, bodyStart + len).toString('utf8');
@@ -419,11 +465,11 @@ class HttpMcpConnection implements McpConnection {
     if (sid) this.sessionId = sid;
     if (res.status === 202 || res.status === 204) return undefined;
     if (!res.ok) {
-      const txt = await res.text().catch(() => '');
+      const txt = await readMcpBody(res).catch(() => '');
       throw new Error(`MCP HTTP ${res.status}: ${txt.slice(0, 200)}`);
     }
     const ct = (res.headers.get('content-type') ?? '').toLowerCase();
-    const text = await res.text();
+    const text = await readMcpBody(res);
     let parsed: Record<string, unknown> | null = null;
     if (ct.includes('text/event-stream')) {
       for (const line of text.split(/\r?\n/)) {
@@ -533,14 +579,7 @@ export class McpManager {
         const defs: ToolDef[] = [];
         for (const rt of remoteTools) {
           const toolName = sanitizeToolName(spec.name, rt.name);
-          const isProject = spec.scope === 'project';
-          const confirm = isProject
-            ? true
-            : spec.confirm !== undefined
-              ? spec.confirm
-              : rt.annotations?.readOnlyHint === true
-                ? false
-                : true;
+          const confirm = mcpToolNeedsConfirmation(spec);
           const desc = (rt.description?.trim() || `MCP tool ${rt.name} from server ${spec.name}.`);
           const description = desc.length >= 10 ? desc : `${desc} (MCP server ${spec.name})`;
           const parameters =
