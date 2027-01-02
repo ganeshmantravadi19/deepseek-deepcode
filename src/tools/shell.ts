@@ -4,10 +4,10 @@
  */
 import { spawn, type ChildProcess, type SpawnOptions, type StdioOptions } from 'node:child_process';
 import path from 'node:path';
-import { capture, childEnv, type Captured } from '../proc.ts';
+import { capture, childEnv, findProgram, type Captured } from '../proc.ts';
 import { exitFile, stopCommand, type Jobs } from '../jobs.ts';
 import { fmtDuration } from '../usage.ts';
-import { ToolError, type ToolDef, type ToolRuntime } from './types.ts';
+import { ToolError, type ToolDef, type ToolResult, type ToolRuntime } from './types.ts';
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
 export const MAX_TIMEOUT_MS = 600_000;
@@ -92,9 +92,15 @@ export const runCommandTool: ToolDef<RunArgs> = {
     const { command, cmd } = checkedCommand(args.command);
     const rawTimeout = Number(args.timeout_ms);
     const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(MAX_TIMEOUT_MS, Math.max(500, Math.floor(rawTimeout))) : DEFAULT_TIMEOUT_MS;
+    return finished('run_command', command, timeoutMs, () => start(command, cmd, rt.cwd), rt);
+  },
+};
+
+/** Runs it to the end and describes the result. */
+async function finished(tool: string, command: string, timeoutMs: number, begin: () => ChildProcess, rt: ToolRuntime): Promise<ToolResult> {
     let r: Captured;
     try {
-      r = await capture(() => start(command, cmd, rt.cwd), { timeoutMs, signal: rt.signal, onOutput: rt.onOutput });
+      r = await capture(begin, { timeoutMs, signal: rt.signal, onOutput: rt.onOutput });
     } catch (e) {
       throw new ToolError(`Failed to start command: ${(e as Error).message}`);
     }
@@ -108,9 +114,44 @@ export const runCommandTool: ToolDef<RunArgs> = {
     const hint = r.code !== 0 && /\b(python[\d.]*|py|node)(\.exe)?"?\s[^|&]*-(c|e|p)\s/i.test(command) && /SyntaxError/.test(r.output) ? '\nThe quoting of an inline script often breaks like this. Write the script to a file with write_file and run that file.' : '';
     return {
       content: `[${header}]\n${r.dropped > 0 ? `… [${r.dropped} earlier characters dropped] …\n` : ''}${body}${hint}`,
-      display: r.cancelled ? `run_command cancelled · ${fmtDuration(r.ms)}` : r.timedOut ? `run_command timed out after ${fmtDuration(timeoutMs)}` : `run_command · exit ${r.code ?? r.signal ?? '?'} · ${fmtDuration(r.ms)}`,
+      display: r.cancelled ? `${tool} cancelled · ${fmtDuration(r.ms)}` : r.timedOut ? `${tool} timed out after ${fmtDuration(timeoutMs)}` : `${tool} · exit ${r.code ?? r.signal ?? '?'} · ${fmtDuration(r.ms)}`,
       ok: r.code === 0 && !r.timedOut && !r.cancelled,
     };
+}
+
+/** PowerShell 7 if it is there, else the one that comes with Windows; null where there is none. */
+export const findPowerShell = (cwd: string): string | null => findProgram('pwsh', cwd) ?? (process.platform === 'win32' ? findProgram('powershell', cwd) : null);
+
+export const powershellTool: ToolDef<RunArgs> = {
+  name: 'powershell',
+  description:
+    'Run a PowerShell script in the working directory and return its exit code and output. Several lines are fine. Use it for Windows tasks that cmd.exe cannot do well: services, the registry, objects, multi-line scripts. The user sees the exact script and must approve it. It cannot answer prompts. Time limits are those of run_command.',
+  parameters: {
+    type: 'object',
+    properties: {
+      command: { type: 'string', description: 'The PowerShell script to run.' },
+      timeout_ms: { type: 'integer', description: 'Timeout in milliseconds (default 120000, max 600000).' },
+    },
+    required: ['command'],
+  },
+  kind: 'exec',
+  confirm: true,
+  summarize: (a) => (a.command ?? '').split('\n')[0].slice(0, 80),
+  async preview(args) {
+    if (typeof args.command !== 'string' || !args.command.trim()) throw new ToolError('command must be a non-empty string.');
+    return { kind: 'command', title: 'powershell', command: args.command.trim() };
+  },
+  async execute(args, rt) {
+    if (typeof args.command !== 'string' || !args.command.trim()) throw new ToolError('command must be a non-empty string.');
+    const file = findPowerShell(rt.cwd);
+    if (!file) throw new ToolError('PowerShell is not installed here. Use run_command.');
+    const command = args.command.trim();
+    // Not -EncodedCommand: with it, PowerShell 5 writes its errors as XML.
+    const script = `$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n${command}\nif ($?) { exit 0 } elseif ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 }`;
+    if (script.length > 30_000) throw new ToolError('This script is too long to pass on. Write it to a .ps1 file and run that.');
+    const raw = Number(args.timeout_ms);
+    const timeoutMs = Number.isFinite(raw) && raw > 0 ? Math.min(MAX_TIMEOUT_MS, Math.max(500, Math.floor(raw))) : DEFAULT_TIMEOUT_MS;
+    return finished('powershell', command, timeoutMs, () => spawn(file, ['-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-Command', script], { cwd: rt.cwd, env: { PYTHONUNBUFFERED: '1', GIT_OPTIONAL_LOCKS: '0', ...childEnv() }, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }), rt);
   },
 };
 

@@ -16,7 +16,7 @@ import { palette, glyph, S } from './theme.ts';
 import type { DiffRow } from './diff.ts';
 import type { ToolPreview, ToolResult } from './tools/types.ts';
 
-export const VERSION = '1.3.1';
+export const VERSION = '1.4.0';
 export const THINK_TAIL_LINES = 6;
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -98,12 +98,14 @@ export function bannerLines(info: BannerInfo): string[] {
   const line3 =
     (info.approveMode === 'auto'
       ? style('auto-approve enabled (DEEPCODE_AUTO_APPROVE)', { fg: palette.yellow })
-      : style('asks before changes & commands', { fg: palette.dim })) +
+      : style('asks before changes', { fg: palette.dim })) +
     DIM_SEP() +
-    style('/help', { fg: palette.cyan }) +
+    style('/', { fg: palette.cyan }) +
     style(' commands', { fg: palette.dim }) +
     DIM_SEP() +
-    style('Ctrl+C cancels a turn', { fg: palette.dim });
+    style('Shift+Tab plan or accept edits', { fg: palette.dim }) +
+    DIM_SEP() +
+    style('Ctrl+C stops', { fg: palette.dim });
   for (const l of [line1, line2, line3]) out.push(boxRow(l, innerW, border));
   if (info.plugins && info.plugins.length) {
     const parts = info.plugins.map((p) => {
@@ -125,6 +127,8 @@ export function statusLine(opts: {
   edits: number;
   tasks?: { done: number; total: number };
   jobs?: { running: number; total: number };
+  /** How full the context is, in percent of the size at which it is compacted. */
+  context?: number;
 }): string {
   const parts: string[] = [style(visibleText(opts.model), { fg: palette.accent })];
   parts.push(style(`thinking ${opts.thinking}`, { fg: palette.dim }));
@@ -132,6 +136,7 @@ export function statusLine(opts: {
     parts.push(style(`${fmtTokensShort(opts.tokens)} tok`, { fg: palette.dim }));
     parts.push(style(`≈${fmtUsd(opts.costUsd)}`, { fg: palette.dim }));
   }
+  if (opts.tokens > 0 && opts.context !== undefined) parts.push(style(`context ${opts.context}%`, { fg: opts.context >= 80 ? palette.accent : palette.dim }));
   if (opts.edits > 0) parts.push(style(`${opts.edits} file${opts.edits === 1 ? '' : 's'} changed`, { fg: palette.dim }));
   if (opts.tasks && opts.tasks.total > 0) {
     parts.push(style(`tasks ${opts.tasks.done}/${opts.tasks.total}`, { fg: opts.tasks.done >= opts.tasks.total ? palette.green : palette.accent }));
@@ -328,17 +333,16 @@ export function commandCardLines(command: string, width: number, title = 'run_co
   return out;
 }
 
-export function approvalLine(defName: string, kind: 'diff' | 'command' | 'note'): string {
-  const question = kind === 'command' ? 'Run this command?' : kind === 'diff' ? 'Apply change?' : `Allow ${defName}?`;
-  const key = (k: string, label: string): string =>
-    style(`[${k}]`, { fg: palette.brand, bold: true }) + ' ' + style(label, { fg: palette.text });
-  const options: string[] = [];
-  if (kind === 'command') {
-    options.push(key('y', 'run'), key('n', 'no'), key('a', 'always this session'), key('e', 'feedback'));
-  } else {
-    options.push(key('y', 'apply'), key('n', 'no'), key('a', 'always this session'), key('e', 'feedback'));
-  }
-  return '  ' + style(question, { fg: palette.bright, bold: true }) + '  ' + options.join('  ') + '  ' + style(glyph.pointer + ' ', { fg: palette.accent, bold: true });
+export const APPROVAL_KEYS = ['y', 'a', 'n', 'e'] as const;
+
+/** The question before a change or a command: a list to choose from with the arrow keys, or with the letter at the end of each line. */
+export function approvalLines(defName: string, kind: 'diff' | 'command' | 'note', at: number): string[] {
+  const question = kind === 'command' ? 'Run this command?' : kind === 'diff' ? 'Apply this change?' : `Allow ${defName}?`;
+  const choices = ['Yes', `Yes, and do not ask again for ${defName} in this session`, 'No', 'No, and say what to do instead'];
+  return [
+    '  ' + style(question, { fg: palette.bright, bold: true }),
+    ...choices.map((c, i) => '  ' + style(i === at ? glyph.pointer + ' ' : '  ', { fg: palette.accent, bold: true }) + style(c, i === at ? { fg: palette.bright, bold: true } : { fg: palette.text }) + style(`  ${APPROVAL_KEYS[i]}`, { fg: palette.brand, bold: true })),
+  ];
 }
 
 const PREVIEW_HEAD = 6;
@@ -394,38 +398,24 @@ export function toolEndLine(defName: string, result: ToolResult): string {
 // Help, errors, cost
 // ---------------------------------------------------------------------------
 
-export function helpLines(width: number): string[] {
+/** /help, and with `tools` the list of what the model can use (/help tools). */
+export function helpLines(width: number, tools = false): string[] {
   const total = Math.max(48, Math.min(width, 96));
   const innerW = total - 4;
   const border: Style = { fg: palette.border };
   const k = (cmd: string, desc: string): string => style(cmd.padEnd(20), { fg: palette.brand, bold: true }) + style(desc, { fg: palette.text });
-  const lines: string[] = [
-    style('Commands', { fg: palette.accent, bold: true }),
-    k('/help', 'show this help'),
-    k('/init', 'write or improve DEEPCODE.md, the project guide'),
-    k('/clear', 'clear the conversation, counters, edit log and task memory'),
-    k('/task', 'show task memory; add <title> · start/done/block <id> · goal <text> · clear'),
-    k('/jobs', 'show the commands running in the background; /jobs J1 for more of its output'),
-    k('/resume [id or words]', 'go back to an earlier conversation of this folder'),
-    k('/diff', 'show every file change made this session'),
-    k('/thinking [mode]', 'cycle or set: collapse · keep · quiet'),
-    k('/cost', 'session token and cost breakdown'),
-    k('/plugins', 'list plugins; enable <name> · disable <name> · trust (load the plugins this project brings) · reload'),
-    k('/exit', 'quit (Ctrl+D or double Ctrl+C also quit)'),
-    '',
-    style('Keys', { fg: palette.accent, bold: true }),
-    k('Enter', 'send the message'),
-    k('Ctrl+J / Shift+Enter', 'insert a new line (pasted text keeps its lines)'),
-    k('Up / Down', 'browse input history'),
-    k('Tab', 'complete slash commands'),
-    k('Ctrl+C', 'cancel the current line; during a turn, cancel the turn'),
-    k('t', 'while thinking streams: keep the full trace on screen'),
-    '',
-    style('Tools (read-only tools run automatically; writes and shell commands ask first)', { fg: palette.accent, bold: true }),
+  const head = (s: string): string => style(s, { fg: palette.accent, bold: true });
+  const lines: string[] = tools ? [
+    head('Tools (those that only read run by themselves; changes and commands ask first)'),
     k('read_file · list_dir · search_files', 'explore the repo'),
-    k('edit_file · write_file', 'diff preview, then [y] apply [n] reject [a] always [e] feedback'),
+    k('edit_file · write_file', 'shows the change and asks'),
     k('move_code · rename_code', 'move or rename JS/TS code and correct every import'),
-    k('run_command', 'command box, then [y] run [n] reject [a] always [e] feedback'),
+    k('run_command', 'shows the command and asks'),
+    k('powershell', 'PowerShell scripts, asked like run_command'),
+    k('sub_agent', 'a second agent looks something up and returns only its answer; it changes nothing'),
+    k('artifact_create', 'a page that works on its own, in artifacts/'),
+    k('page_check', 'use a page or web app in the browser and report what breaks'),
+    k('claude_code · antigravity', 'hand a task to Claude Code or Antigravity, with your account there'),
     k('task_list', 'persistent goal + task list (.deepcode/tasks.json)'),
     k('run_background · background_status', 'start a long command, look at it, wait for it'),
     k('web_search · web_fetch', 'web search (DuckDuckGo) and page reading'),
@@ -455,6 +445,47 @@ export function helpLines(width: number): string[] {
     k('plugin_skill', 'read guidance shipped by enabled plugins (skills)'),
     k('load_tools', 'list or activate toolsets (web, bio, security, …); keeps the prompt small — DEEPCODE_TOOLSETS preloads'),
     k('plugins (graphics, gpu, …)', 'from ~/.deepcode/plugins or .deepcode/plugins; see /plugins, "deepcode plugins install <name>"'),
+  ] : [
+    'Say in your own words what you want done. Before any change or command, deepcode shows it and asks.',
+    '',
+    head('While you type'),
+    k('/', 'opens the menu of commands'),
+    k('@file', 'points to a file; Tab completes the name'),
+    k('!command', 'runs a command yourself; deepcode sees the output with your next message'),
+    k('Shift+Tab', 'changes how it works: ask first → accept edits → plan only'),
+    k('Ctrl+J, Shift+Enter', 'new line'),
+    k('Up, Down', 'earlier inputs'),
+    '',
+    head('While deepcode works'),
+    k('type and Enter', 'your message waits its turn; Up takes it back'),
+    k('/btw <question>', 'answered at once, on the side, and not kept'),
+    k('Ctrl+C', 'stops it'),
+    k('Ctrl+T', 'keeps the whole thinking on the screen'),
+    '',
+    head('Work'),
+    k('/plan <request>', 'looks and plans; nothing changes until you agree'),
+    k('/diff, /undo', 'what was changed; put the files of the last request back'),
+    k('/init', 'writes DEEPCODE.md, the guide to this project'),
+    k('/task', 'the task list: add <title>, start, done or block <id>, goal <text>, clear'),
+    k('/bg <command>, /jobs', 'starts a command in the background; shows what runs'),
+    k('/open [name]', 'opens a page that deepcode made, in your browser'),
+    k('/claude <question>', 'asks Claude Code, if it is installed; it only reads'),
+    k('/agy <question>', 'asks Antigravity, if it is installed; it only reads'),
+    '',
+    head('Conversation'),
+    k('/resume, /clear', 'an earlier conversation; a new one, which also empties the task list'),
+    k('/compact [focus]', 'replaces the conversation by a summary to make room'),
+    k('/context', 'what fills the context, and when it is compacted'),
+    k('/cost', 'tokens and cost so far'),
+    '',
+    head('Settings'),
+    k('/model, /effort', 'which model, and how much it thinks'),
+    k('/thinking', 'how thinking is shown: collapse, keep, quiet'),
+    k('/plugins, /mcp', 'additions, and servers with more tools; trust loads those of this project'),
+    k('/hooks', 'your own commands that run at fixed points'),
+    k('/<your own>', 'a text in .deepcode/commands/<name>.md or ~/.deepcode/commands/'),
+    k('/help tools', 'every tool the model can use'),
+    k('/exit', 'quits; Ctrl+D too'),
   ];
   const out: string[] = [];
   out.push(hBorder(total, '╭', '╮', 'help', { fg: palette.accent, bold: true }, '', {}, border));

@@ -15,6 +15,8 @@ export interface Prices {
   output: number;
 }
 
+export type AutoCompact = 'summary' | 'drop' | 'off';
+
 export interface Config {
   cwd: string;
   apiKey: string | undefined;
@@ -26,6 +28,8 @@ export interface Config {
   maxIterations: number;
   /** Prompt-token budget before older chat messages are compacted (task memory is kept separately). */
   contextTokens: number;
+  /** At that size: let the model write a summary of the older messages, only drop them, or do nothing. */
+  autoCompact: AutoCompact;
   /** Toolsets whose schemas are sent to the model (core is always included; "plugins" enables plugin tools). */
   toolsets: string[];
   /** The model runs on this computer: no key is needed and it costs nothing. */
@@ -138,6 +142,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, cwd: string = p
     maxTokens: Math.max(256, Math.floor(num(env.DEEPCODE_MAX_TOKENS, 16000))),
     maxIterations: Math.max(1, Math.floor(num(env.DEEPCODE_MAX_ITERATIONS, 30))),
     contextTokens: Math.max(4000, Math.floor(num(env.DEEPCODE_CONTEXT_TOKENS, 64000))),
+    autoCompact: (['summary', 'drop', 'off'] as const).find((m) => m === env.DEEPCODE_AUTO_COMPACT?.trim().toLowerCase()) ?? (smallModel ? 'drop' : 'summary'),
     toolsets: smallModel && !env.DEEPCODE_TOOLSETS?.trim() ? ['core'] : parseToolsets(env.DEEPCODE_TOOLSETS),
     prices: {
       input: num(env.DEEPCODE_PRICE_INPUT, local ? 0 : 0.28),

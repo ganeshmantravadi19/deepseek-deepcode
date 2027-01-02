@@ -165,7 +165,7 @@ export function renderMemoryBlock(state: TaskState, opts: MemoryBlockOptions = {
     if (gitDirty || pending.length + inProgress.length + blocked.length > 0 || edited.length > 0) lines.push(`  Git working tree: ${gitText}`);
     if (edited.length) lines.push(`  Files changed by deepcode this session: ${edited.slice(0, 25).join(', ')}${edited.length > 25 ? `, … +${edited.length - 25}` : ''}`);
   }
-  if (opts.compactedMessages) lines.push(`Note: ${opts.compactedMessages} older chat message(s) were dropped to stay within the context limit; the goal, tasks, non-committed work, user requests and changed files above are kept.`);
+  if (opts.compactedMessages) lines.push(`Note: ${opts.compactedMessages} older chat message(s) were dropped or replaced by a summary to save context; the goal, tasks, non-committed work, user requests and changed files above are kept.`);
   if (opts.jobs?.length) lines.push('', 'Background commands of this session:', ...opts.jobs.map((j) => `  ${j}`));
   if (opts.resumed) lines.push(`Note: this conversation was reopened on ${opts.resumed}. Files may have changed since then, so read them again before you change them.`);
   if (opts.nudge) lines.push(opts.nudge);

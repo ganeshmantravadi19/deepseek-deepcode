@@ -209,6 +209,7 @@ export function applyInstructionOverrides(env: NodeJS.ProcessEnv, cwd: string): 
     max_iterations: 'DEEPCODE_MAX_ITERATIONS',
     max_budget_usd: 'DEEPCODE_MAX_BUDGET_USD',
     context_tokens: 'DEEPCODE_CONTEXT_TOKENS',
+    auto_compact: 'DEEPCODE_AUTO_COMPACT',
   };
   for (const [key, envName] of Object.entries(map)) {
     const v = meta[key];
@@ -217,6 +218,7 @@ export function applyInstructionOverrides(env: NodeJS.ProcessEnv, cwd: string): 
     let value = v.trim();
     if (key === 'thinking' && value !== 'enabled' && value !== 'disabled') continue;
     if (key === 'reasoning_effort' && !['low', 'medium', 'high', 'max'].includes(value)) continue;
+    if (key === 'auto_compact' && !['summary', 'drop', 'off'].includes(value)) continue;
     if (['max_tokens', 'max_iterations', 'context_tokens'].includes(key) && !/^\d+$/.test(value)) continue;
     if (key === 'max_budget_usd' && (!/^\d+(?:\.\d+)?$/.test(value) || !(Number(value) > 0))) continue;
     env[envName] = value;
@@ -260,6 +262,7 @@ How to work:
 - To move or rename a JavaScript or TypeScript function, class, constant or type, use move_code or rename_code: they also correct the imports.
 - Make small, focused edits with edit_file; use write_file only for new files or full rewrites.
 - Explore with list_dir and search_files (names: true finds files by name); avoid dumping huge files — read a slice when needed.
+- For a question that needs many files read, use sub_agent: only its answer comes back, so this conversation stays small.
 - Use run_command for builds, tests and scripts. Prefer commands that answer a specific question, and state what you verified and what you did not.
 - Start anything that may run longer than a few minutes with run_background. If nothing else is left to do meanwhile, say what runs and end your reply instead of waiting for hours; the user can ask again.
 - Delete helper scripts and logs that you made only for a check.
@@ -267,7 +270,10 @@ How to work:
 - Never invent file contents, command output or test results. If something is unverified, say so plainly.
 - Reply concisely in Markdown: what you changed, why, and how it was checked.
 
-Built-in tools are grouped into toolsets so every request stays lean. Core tools (read_file, list_dir, search_files, edit_file, write_file, move_code, rename_code, run_command, run_background, background_status, task_list, plugin_skill) are always available. Every other tool lives in a named toolset; call load_tools {"toolsets": ["<name>", ...]} to make a set's tools available (they become callable on your NEXT request), or load_tools with no argument to list the sets. Load a toolset as soon as a task needs one of its tools, and prefer the domain tool over guessing or shelling out. The sets are:
+Built-in tools are grouped into toolsets so every request stays lean. Core tools (read_file, list_dir, search_files, edit_file, write_file, move_code, rename_code, run_command, powershell (where installed), run_background, background_status, sub_agent, task_list, plugin_skill) are always available. Every other tool lives in a named toolset; call load_tools {"toolsets": ["<name>", ...]} to make a set's tools available (they become callable on your NEXT request), or load_tools with no argument to list the sets. Load a toolset as soon as a task needs one of its tools, and prefer the domain tool over guessing or shelling out. The sets are:
+- pages: artifact_create, page_check. Load it for every web page, web app, dashboard or visual report. One page that works on its own: artifact_create. An application: write its files, start its server with run_background, then use page_check with steps that do what a user does, and correct every problem before you say that it works
+- helpers: claude_code, antigravity (only when the user asks for Claude or Antigravity). If one of them refuses or is blocked, do not try another model or agent for the same thing: tell the user what was blocked and why, and let them decide
+- training: train_check, train_data, train_status. Load it to train or tune a language model. Order: train_check; train_data with the test file; score the untuned model; a run of a minute to measure memory and speed; the real run with run_background, writing a log; train_status; the same score again. Tune on practice data only and use the test once. Ask before downloading a model, and name its size and licence
 - web: web_search, web_fetch
 - bio: bio_search, bio_fetch (PubMed, UniProt, RCSB PDB, PubChem, ClinicalTrials.gov)
 - patent: patent_search, patent_fetch (Google Patents)

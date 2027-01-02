@@ -124,7 +124,8 @@ function readMcpJsonFile(filePath: string, scope: 'user' | 'project' | 'explicit
 export function discoverMcpSpecs(
   cwd: string,
   opts: { home?: string; mcpConfig?: string; trustMcp?: boolean; extraSpecs?: McpServerSpec[] } = {},
-): { specs: McpServerSpec[]; warnings: string[]; errors: Array<{ server: string; message: string }> } {
+): { specs: McpServerSpec[]; untrusted: McpServerSpec[]; warnings: string[]; errors: Array<{ server: string; message: string }> } {
+  const untrusted: McpServerSpec[] = [];
   const byName = new Map<string, McpServerSpec>();
   const warnings: string[] = [];
   const errors: Array<{ server: string; message: string }> = [];
@@ -147,6 +148,7 @@ export function discoverMcpSpecs(
     }
     if (!res.specs.length) continue;
     if (!trusted) {
+      untrusted.push(...res.specs);
       warnings.push(
         `not connected, because this project's MCP config (${path.relative(cwd, pf)}) is not trusted: ${res.specs.map((s) => s.name).join(', ')} (check the file, then pass --trust-mcp)`,
       );
@@ -181,7 +183,7 @@ export function discoverMcpSpecs(
     }
   }
 
-  return { specs: [...byName.values()], warnings, errors };
+  return { specs: [...byName.values()], untrusted, warnings, errors };
 }
 
 function formatMcpCallContent(result: unknown): { content: string; isError: boolean } {
@@ -494,14 +496,31 @@ class HttpMcpConnection implements McpConnection {
   }
 }
 
+type McpOptions = { home?: string; mcpConfig?: string; trustMcp?: boolean; extraSpecs?: McpServerSpec[] };
+
 export class McpManager {
   private readonly connections: McpConnection[] = [];
   private readonly owners: string[] = [];
+  private from: { cwd: string; opts: McpOptions } | null = null;
+  /** What the last connection gave; null while MCP is switched off. */
+  result: McpLoadResult | null = null;
 
-  async connectAll(
-    cwd: string,
-    opts: { home?: string; mcpConfig?: string; trustMcp?: boolean; extraSpecs?: McpServerSpec[] } = {},
-  ): Promise<McpLoadResult> {
+  /** Servers of this project's own mcp.json that are not trusted, read afresh. */
+  untrusted(): McpServerSpec[] {
+    return this.from ? discoverMcpSpecs(this.from.cwd, this.from.opts).untrusted : [];
+  }
+
+  /** Close all servers, read the files again and connect. `trust` also starts the project's own servers, this time only. */
+  async reconnect(trust = false): Promise<void> {
+    if (!this.from) return;
+    const { cwd, opts } = this.from;
+    await this.closeAll();
+    await this.connectAll(cwd, { ...opts, trustMcp: opts.trustMcp || trust });
+    this.from = { cwd, opts };
+  }
+
+  async connectAll(cwd: string, opts: McpOptions = {}): Promise<McpLoadResult> {
+    this.from = { cwd, opts };
     const discovered = discoverMcpSpecs(cwd, opts);
     const connected: Array<{ name: string; tools: string[] }> = [];
     const errors = [...discovered.errors];
@@ -559,7 +578,8 @@ export class McpManager {
       }
     }
 
-    return { connected, warnings: discovered.warnings, errors };
+    this.result = { connected, warnings: discovered.warnings, errors };
+    return this.result;
   }
 
   async closeAll(): Promise<void> {

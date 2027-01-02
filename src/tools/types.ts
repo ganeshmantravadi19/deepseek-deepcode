@@ -14,6 +14,8 @@ export interface ToolRuntime {
   tasks?: TaskStore;
   /** Commands running in the background in this session. */
   jobs?: Jobs;
+  /** Hand a question to a second agent that only reads (for sub_agent). */
+  delegate?: (task: string) => Promise<{ text: string; steps: number; ok: boolean }>;
   /** Toolset activation hooks (provided by the agent) for the load_tools tool. */
   toolsetControl?: {
     active: () => string[];

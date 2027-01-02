@@ -5,7 +5,7 @@
 import { setColorEnabled, stripAnsi } from '../src/ansi.ts';
 import { summarizeDiff } from '../src/diff.ts';
 import { renderMarkdown } from '../src/markdown.ts';
-import { approvalLine, bannerLines, commandCardLines, diffCardLines, helpLines, spinnerLine, statsLine, statusLine, thoughtSummary, thinkingTailBox, toolEndLine } from '../src/ui.ts';
+import { approvalLines, bannerLines, commandCardLines, diffCardLines, helpLines, spinnerLine, statsLine, statusLine, thoughtSummary, thinkingTailBox, toolEndLine } from '../src/ui.ts';
 
 const plain = process.argv.includes('--plain');
 setColorEnabled(!plain);
@@ -34,10 +34,10 @@ push('  ' + toolEndLine('run_command', { content: '', display: 'run_command · e
 push('');
 const diff = summarizeDiff('async def test_retry(monkeypatch):\n    monkeypatch.setattr(client, "sleep", fake_sleep)\n    await run()\n', 'async def test_retry(monkeypatch):\n    monkeypatch.setattr(client.asyncio, "sleep", fake_sleep)\n    await run()\n    await client.drain()\n', 3);
 push(...diffCardLines({ title: 'edit_file · tests/test_retry.py', rows: diff.rows, add: diff.add, del: diff.del, width }).map((l) => '  ' + l));
-push(approvalLine('edit_file', 'diff'));
+push(...approvalLines('edit_file', 'diff', 0));
 push('');
 push(...commandCardLines('pytest tests/test_retry.py -x -q --count=20', width).map((l) => '  ' + l));
-push(approvalLine('run_command', 'command'));
+push(...approvalLines('run_command', 'command', 1));
 push('');
 push('  ' + spinnerLine('⠹', 'Thinking', 1234, '340 chars'));
 push('');
