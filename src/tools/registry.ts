@@ -35,6 +35,7 @@ import { taxonomyFetchTool, taxonomySearchTool } from './taxonomy.ts';
 import { colorTool, fontSearchTool, iconGetTool, iconSearchTool, uiGuideTool } from './ui-tools.ts';
 import { veevaGuideTool, veevaVqlLintTool } from './veeva.ts';
 import { webFetchTool, webSearchTool } from './web.ts';
+import { trainCheckTool, trainDataTool, trainStatusTool } from './training.ts';
 import { artifactCreateTool, pageCheckTool } from './web-app.ts';
 import { ToolError, type ToolDef } from './types.ts';
 
@@ -169,6 +170,9 @@ export const TOOLS: ToolDef[] = [
   pageCheckTool,
   claudeCodeTool,
   antigravityTool,
+  trainCheckTool,
+  trainDataTool,
+  trainStatusTool,
   backgroundStatusTool,
   // persistent task memory + plugin skills + toolset loading
   taskListTool,
@@ -295,6 +299,7 @@ export const TOOLSETS: Record<string, string> = {
   core: 'file editing, shell, task memory and plugin skills',
   pages: 'artifact_create (a page that works on its own) and page_check (try a page or web app in the browser)',
   helpers: 'claude_code and antigravity (ask another agent of the user)',
+  training: 'train_check, train_data, train_status (train or tune a language model on this computer)',
   web: 'web_search and web_fetch',
   bio: 'bio_search / bio_fetch (PubMed, UniProt, PDB, PubChem, ClinicalTrials.gov)',
   patent: 'patent_search / patent_fetch (Google Patents)',
@@ -321,6 +326,7 @@ const GROUP_OF: Record<string, string> = {
   read_file: 'core', list_dir: 'core', search_files: 'core', edit_file: 'core', write_file: 'core', move_code: 'core', rename_code: 'core', run_command: 'core', powershell: 'core', sub_agent: 'core', run_background: 'core', background_status: 'core',
   task_list: 'core', plugin_skill: 'core',
   artifact_create: 'pages', page_check: 'pages', claude_code: 'helpers', antigravity: 'helpers',
+  train_check: 'training', train_data: 'training', train_status: 'training',
   web_search: 'web', web_fetch: 'web',
   bio_search: 'bio', bio_fetch: 'bio',
   patent_search: 'patent', patent_fetch: 'patent',

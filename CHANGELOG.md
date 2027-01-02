@@ -4,6 +4,8 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 ## [Unreleased]
 
+## [1.4.0] — 2027-01-02
+
 ### Added
 - Keep typing while deepcode works: Enter lets a message wait, and waiting messages are sent one by one when the running request is finished. Up takes the last one back. After Ctrl+C or an error they return to the input line, unsent. Text being typed never answers an approval question.
 - `/mcp` shows the MCP servers, their tools and what went wrong; `/mcp reload` reads the files again, `/mcp trust` starts the servers a project brings, for this session. deepcode now says at the start when a project brings some.
@@ -13,6 +15,8 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 - Claude Code and Antigravity, in both directions: `/claude`, `/agy` and the tools `claude_code` and `antigravity` ask them; `deepcode mcp-serve` lets them hand work to deepcode.
 - `sub_agent`: a second agent looks something up and returns only its answer. `powershell`: PowerShell scripts.
 - Hooks in `~/.deepcode/hooks.json`.
+- Training language models: `train_check`, `train_data` and `train_status` check the computer, the examples and the runs.
+- What Claude Code was not allowed to do is now listed with its answer.
 
 ### Changed
 - Older messages are now replaced by a summary that the model writes, which costs one more request; `DEEPCODE_AUTO_COMPACT=drop` only drops them, as before.
@@ -127,6 +131,7 @@ First stable release of deepcode as the `deepseek-deepcode` package (command: `d
 - `DEEPCODE.md` instruction format with `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` fallback.
 - Python SDK (`deepseek-deepcode` on PyPI) bundling the same CLI.
 
+[1.4.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.4.0
 [1.3.1]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.3.1
 [1.3.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.3.0
 [1.2.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.2.0

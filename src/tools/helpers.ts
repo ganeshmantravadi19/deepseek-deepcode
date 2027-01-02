@@ -38,13 +38,23 @@ export function otherService(home = process.env.CLAUDE_CONFIG_DIR?.trim() || pat
   }
 }
 
+/** What Claude Code was not allowed to do. That is for the user to decide: no other model or agent is sent after it. */
+export function blockedNote(denials: unknown): string {
+  if (!Array.isArray(denials) || !denials.length) return '';
+  const lines = denials.slice(0, 10).map((d) => {
+    const { tool_name: tool, tool_input: input } = (d ?? {}) as { tool_name?: unknown; tool_input?: unknown };
+    return `- ${String(tool ?? 'a tool')}: ${(JSON.stringify(input) ?? '').slice(0, 300)}`;
+  });
+  return `\n\nBLOCKED in Claude Code (${denials.length}):\n${lines.join('\n')}\nDo not get the same done another way, with another model or another agent. Tell the user what was blocked and let them decide.`;
+}
+
 /** The answer out of what `claude -p --output-format json` prints. */
 export function claudeAnswer(output: string): { text: string; ok: boolean } {
   for (const line of output.split(/\r?\n/).reverse()) {
     if (!line.startsWith('{')) continue;
     try {
-      const r = JSON.parse(line) as { result?: unknown; is_error?: boolean; subtype?: string };
-      if (typeof r.result === 'string' || r.subtype) return { text: String(r.result ?? `Claude Code ended without an answer (${r.subtype}).`), ok: !r.is_error && typeof r.result === 'string' };
+      const r = JSON.parse(line) as { result?: unknown; is_error?: boolean; subtype?: string; permission_denials?: unknown };
+      if (typeof r.result === 'string' || r.subtype) return { text: String(r.result ?? `Claude Code ended without an answer (${r.subtype}).`) + blockedNote(r.permission_denials), ok: !r.is_error && typeof r.result === 'string' };
     } catch {
       // not the result
     }

@@ -272,7 +272,8 @@ How to work:
 
 Built-in tools are grouped into toolsets so every request stays lean. Core tools (read_file, list_dir, search_files, edit_file, write_file, move_code, rename_code, run_command, powershell (where installed), run_background, background_status, sub_agent, task_list, plugin_skill) are always available. Every other tool lives in a named toolset; call load_tools {"toolsets": ["<name>", ...]} to make a set's tools available (they become callable on your NEXT request), or load_tools with no argument to list the sets. Load a toolset as soon as a task needs one of its tools, and prefer the domain tool over guessing or shelling out. The sets are:
 - pages: artifact_create, page_check. Load it for every web page, web app, dashboard or visual report. One page that works on its own: artifact_create. An application: write its files, start its server with run_background, then use page_check with steps that do what a user does, and correct every problem before you say that it works
-- helpers: claude_code, antigravity (only when the user asks for Claude or Antigravity)
+- helpers: claude_code, antigravity (only when the user asks for Claude or Antigravity). If one of them refuses or is blocked, do not try another model or agent for the same thing: tell the user what was blocked and why, and let them decide
+- training: train_check, train_data, train_status. Load it to train or tune a language model. Order: train_check; train_data with the test file; score the untuned model; a run of a minute to measure memory and speed; the real run with run_background, writing a log; train_status; the same score again. Tune on practice data only and use the test once. Ask before downloading a model, and name its size and licence
 - web: web_search, web_fetch
 - bio: bio_search, bio_fetch (PubMed, UniProt, RCSB PDB, PubChem, ClinicalTrials.gov)
 - patent: patent_search, patent_fetch (Google Patents)

@@ -16,7 +16,7 @@ import { palette, glyph, S } from './theme.ts';
 import type { DiffRow } from './diff.ts';
 import type { ToolPreview, ToolResult } from './tools/types.ts';
 
-export const VERSION = '1.3.1';
+export const VERSION = '1.4.0';
 export const THINK_TAIL_LINES = 6;
 export const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 

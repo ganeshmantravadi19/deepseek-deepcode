@@ -11,6 +11,8 @@ Install [Claude Code](https://code.claude.com/docs) or [Antigravity](https://ant
 
 They run no commands. They change files only if the model asks for that and you approve it; `/undo` does not cover those changes. deepcode starts Claude Code without the settings and MCP servers of the project, and only against Anthropic itself: a redirection to another service is removed or refused.
 
+If Claude Code is not allowed to do something, deepcode shows what was blocked and leaves the decision to you. It does not send another model after the same thing.
+
 ## They hand work to deepcode
 
 ```

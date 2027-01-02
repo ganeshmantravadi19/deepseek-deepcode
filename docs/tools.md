@@ -2,7 +2,7 @@
 
 deepcode is a coding agent first. A session starts with the core tools below plus any plugins you enable. The other built-in tools are grouped into toolsets that the model loads only when a task calls for them, so their definitions are not sent with an ordinary coding request. Preload a group with `DEEPCODE_TOOLSETS`, for example `core,plugins,web`.
 
-Read-only/local tools run automatically; the confirm tools are `edit_file`, `write_file`, `move_code`, `rename_code`, `run_command`, `powershell`, `run_background`, `artifact_create`, `page_check`, `claude_code`, `antigravity`, `cloud_cli`, `kubectl_cli`, `drawio_create`, `mermaid_create`, `document_write`, `document_edit`, `a2a_send_message` (plus plugin tools unless they opt out).
+Read-only/local tools run automatically; the confirm tools are `edit_file`, `write_file`, `move_code`, `rename_code`, `run_command`, `powershell`, `run_background`, `artifact_create`, `page_check`, `claude_code`, `antigravity`, `train_check`, `cloud_cli`, `kubectl_cli`, `drawio_create`, `mermaid_create`, `document_write`, `document_edit`, `a2a_send_message` (plus plugin tools unless they opt out).
 
 **Core, always on**
 
@@ -19,6 +19,7 @@ Read-only/local tools run automatically; the confirm tools are `edit_file`, `wri
 |---|---|
 | Pages and web apps | `artifact_create` (one page in `artifacts/` that works without the network), `page_check` (opens a file of the project or a server on this computer in the installed browser, uses it and reports what breaks) |
 | Other agents | `claude_code`, `antigravity`, see [With Claude Code and Antigravity](other-agents.md) |
+| Training language models | `train_check` (graphics card, memory, Python packages, and which way of training fits a model), `train_data` (broken, empty, repeated and contradicting examples, and test requests that are also in the training file), `train_status` (the figures of one or more runs, with warnings). The training itself is a command in the background, which you approve |
 | Web | `web_search` (DuckDuckGo HTML/Lite, no key), `web_fetch` (HTML→text, JSON pretty-printed, 40k cap; public addresses only, unless `DEEPCODE_ALLOW_PRIVATE_URLS=1`) |
 | Security & review | `code_review`, `security_scan` (secrets redacted, injection sinks, TLS off, weak hashes…), `dep_vuln_scan` (OSV.dev for npm `package.json`/`package-lock.json` + pinned `requirements.txt`), `header_audit` (HTTP security headers + cookie flags) |
 | Documents | `document_read` (Word `.docx`/`.doc` → Markdown, Excel `.xlsx`/`.xls` → tables, PDF → text by page; opens locked files with their password; reads scanned pages with Windows' own OCR, or Tesseract + poppler elsewhere; shows PDF form values and comments; says what it could not show or what is damaged; text in PDF columns comes in the order the file draws it), `document_edit` (changes text in `.docx` and cells in `.xlsx` and keeps images, charts, styles and macros), `document_write` (Markdown → Word or PDF; rows → Excel with real numbers, dates and formulas). No npm dependencies. PDFs in scripts beyond Western European are printed by the installed Edge/Chrome/Chromium (`DEEPCODE_BROWSER` sets the path) |
