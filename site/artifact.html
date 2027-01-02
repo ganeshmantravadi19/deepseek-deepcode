@@ -64,16 +64,15 @@
   .skip:focus { left: 12px; top: 12px; }
 
   /* ---------- frame: rail offset on desktop ---------- */
-  .wrap { padding-left: max(var(--gutter), env(safe-area-inset-left, 0px)); padding-right: max(var(--gutter), env(safe-area-inset-right, 0px)); position: relative; }
+  .wrap { padding-left: var(--gutter); padding-right: var(--gutter); position: relative; }
   @media (min-width: 1080px) {
-    .wrap { padding-left: calc(var(--rail-w) + max(var(--gutter), env(safe-area-inset-left, 0px))); padding-right: max(var(--gutter), env(safe-area-inset-right, 0px)); }
+    .wrap { padding-left: calc(var(--rail-w) + var(--gutter)); padding-right: var(--gutter); }
   }
   .inner { max-width: 1216px; margin: 0 auto; }
 
   /* ---------- depth rail ---------- */
   .rail {
     display: none;
-    padding-left: env(safe-area-inset-left, 0px);
     position: fixed; left: 0; top: 0; bottom: 0; width: var(--rail-w);
     z-index: 5; pointer-events: none;
     font-family: var(--font-body);
@@ -394,6 +393,8 @@
     .caret { animation: none; }
   }
 </style>
+</head>
+<body>
 <a class="skip" href="#main">Skip to content</a>
 
 <nav class="rail" aria-hidden="true">
@@ -570,13 +571,15 @@
       <section class="band" id="tools" aria-labelledby="h-tools" data-depth="95">
         <p class="band-k"><span>95 m</span><span class="rule" aria-hidden="true"></span></p>
         <div class="band-side">
-          <h2 id="h-tools">Sixty-five tools before you add one.</h2>
+          <h2 id="h-tools">Seventy-eight tools before you add one.</h2>
           <p class="body">Most coding agents stop at the filesystem. deepcode ships with the reference sets and live sources a technical question tends to need, every one callable without a key of its own. Local guides are deterministic; live tools read public sources.</p>
           <p class="body">And the catalogue is open: a plugin is a file.</p>
         </div>
         <div class="band-art">
           <div class="index" aria-label="Tool catalogue">
-            <div class="ix-row"><h3>Coding</h3><p><b>read_file</b>, <b>list_dir</b>, <b>search_files</b>, <b>edit_file</b>, <b>write_file</b>, <b>run_command</b></p></div>
+            <div class="ix-row"><h3>Coding</h3><p><b>read_file</b>, <b>list_dir</b>, <b>search_files</b>, <b>edit_file</b>, <b>write_file</b>, <b>move_code</b>, <b>rename_code</b> (rename a function or class and fix every import), <b>run_command</b>, <b>run_background</b>, <b>background_status</b></p></div>
+            <div class="ix-row"><h3>Commands &amp; agents</h3><p><b>powershell</b>, <b>sub_agent</b> (a second reader that returns only its answer), <b>claude_code</b>, <b>antigravity</b></p></div>
+            <div class="ix-row"><h3>Pages &amp; training</h3><p><b>artifact_create</b>, <b>page_check</b> (drives the installed browser and reports what breaks), <b>train_check</b>, <b>train_data</b>, <b>train_status</b> (language-model training)</p></div>
             <div class="ix-row"><h3>Web</h3><p><b>web_search</b>, <b>web_fetch</b></p></div>
             <div class="ix-row"><h3>Science</h3><p><b>bio_search</b>, <b>bio_fetch</b> (PubMed, UniProt, PDB, PubChem, ClinicalTrials.gov), <b>patent_search</b>, <b>patent_fetch</b> (Google Patents), <b>physics_search</b>, <b>physics_constants</b> (NIST CODATA), <b>ontology_search</b>, <b>ontology_fetch</b> (EMBL-EBI OLS), <b>taxonomy_search</b>, <b>taxonomy_fetch</b> (NCBI, GBIF), <b>math_eval</b>, <b>oeis_search</b>, <b>algo_graph</b>, <b>algo_string</b>, <b>algo_number</b></p></div>
             <div class="ix-row"><h3>Compliance &amp; security</h3><p><b>gxp_guide</b>, <b>gxp_rtm</b>, <b>gdpr_guide</b>, <b>hipaa_guide</b>, <b>sox_guide</b>, <b>code_review</b>, <b>security_scan</b>, <b>dep_vuln_scan</b>, <b>header_audit</b></p></div>
@@ -588,11 +591,12 @@
           <div class="plugins-block">
             <div>
               <h3 class="sub">Plugins are files</h3>
-              <p class="fine">Drop <code>name.plugin.mjs</code> into <code>~/.deepcode/plugins</code>, or a <code>.json</code> with a command. Two ship in the box:</p>
+              <p class="fine">Drop <code>name.plugin.mjs</code> into <code>~/.deepcode/plugins</code>, or a <code>.json</code> with a command. Three ship in the box:</p>
             </div>
             <ul class="pl-list">
-              <li><span class="pl-name">graphics</span> renders SVG charts (bar, line, area, pie, donut, scatter, sparkline), terminal charts, and a chart-craft skill. <code>deepcode plugins install graphics</code></li>
-              <li><span class="pl-name">gpu</span> reports local GPUs and estimates whether a model fits in VRAM, with a gpu-tuning skill. <code>deepcode plugins install gpu</code></li>
+              <li><span class="pl-name">graphics</span> gives <b>svg_chart</b> (bar, line, area, pie, donut, scatter, sparkline) and <b>ascii_chart</b> (terminal), with a <code>chart-craft</code> skill. <code>deepcode plugins install graphics</code></li>
+              <li><span class="pl-name">gpu</span> gives <b>gpu_status</b> (local GPUs) and <b>gpu_fit</b> (does a model fit in VRAM?), with a <code>gpu-tuning</code> skill. <code>deepcode plugins install gpu</code></li>
+              <li><span class="pl-name">rag</span> gives <b>hyde_search</b> (HyDE retrieval over the project's files) and <b>dspy_scaffold</b> (a small DSPy project), with a <code>dspy-rag</code> skill. <code>deepcode plugins install rag</code></li>
               <li class="fine">Disable one per project in <code>.deepcode/plugins.json</code>. Plugins that come with a project stay off until you run <code>deepcode plugins trust</code>.</li>
             </ul>
           </div>
@@ -898,3 +902,5 @@
   }
 })();
 </script>
+</body>
+</html>

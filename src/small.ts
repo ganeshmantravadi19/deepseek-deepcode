@@ -6,6 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import type { ToolCall } from './llm.ts';
 import { missingImports } from './tools/refactor.ts';
 
@@ -323,7 +324,8 @@ export const isTestCommand = (command: unknown): boolean => /(^|\s)(--test\b|(np
 
 /** How many tests a run reports as failed; Infinity when it does not say. */
 export function failedCount(output: string): number {
-  const m = /^\W*fail\s+(\d+)\s*$/m.exec(output) ?? /(\d+)\s+fail(?:ed|ing|ures?)\b/i.exec(output);
+  const plain = stripVTControlCharacters(output);
+  const m = /^\W*fail\s+(\d+)\s*$/m.exec(plain) ?? /(\d+)\s+fail(?:ed|ing|ures?)\b/i.exec(plain);
   return m ? Number(m[1]) : Infinity;
 }
 

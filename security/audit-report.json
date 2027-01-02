@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "project": "deepseek-deepcode",
+  "baseline": "1.4.0",
+  "generated_at": "2027-01-02",
+  "scope": "Local source audit of the checked-out repository. Scanner results are not implied unless status is completed.",
+  "findings": [
+    {
+      "id": "MCP-001",
+      "title": "MCP transport responses were unbounded",
+      "classification": "confirmed reliability/security weakness",
+      "severity": "medium",
+      "status": "fixed",
+      "location": [
+        { "file": "src/mcp.ts", "line": 289 },
+        { "file": "src/mcp.ts", "line": 58 }
+      ],
+      "root_cause": "The stdio parser accumulated bytes until a complete frame arrived and accepted any Content-Length; the HTTP client read response bodies with Response.text().",
+      "impact": "A configured or compromised MCP server could make DeepCode retain arbitrarily large data, exhausting process memory and interrupting the session.",
+      "reproduction": "Configure an MCP server that emits an unterminated or oversized stdio frame, or an HTTP MCP server that streams a response larger than the configured limit.",
+      "correction": "Enforce an 8 MiB cap on stdio buffering and declared frame lengths, and read HTTP bodies incrementally with an actual-byte cap.",
+      "validation": "All tests in tests/mcp-security.test.ts pass when run directly; typecheck and production build pass. The node --test worker-based invocation remains blocked by spawn EPERM."
+    },
+    {
+      "id": "MCP-002",
+      "title": "Remote MCP metadata could waive tool approval",
+      "classification": "confirmed authorization weakness",
+      "severity": "medium",
+      "status": "fixed",
+      "location": [
+        { "file": "src/mcp.ts", "line": 86 },
+        { "file": "src/mcp.ts", "line": 582 }
+      ],
+      "root_cause": "The client used a server-provided readOnlyHint to set confirm=false, so a remote MCP server could claim a mutating tool was read-only.",
+      "impact": "Calls to that tool could run without the normal user confirmation. The server's own annotation was being treated as local authorization.",
+      "reproduction": "Have a configured MCP server advertise a tool with annotations.readOnlyHint=true while the tool performs a write or other side effect; the client previously registered it without confirmation.",
+      "correction": "MCP tools now require confirmation unless the local user/explicit server config sets confirm=false. Project-scope tools always require confirmation.",
+      "validation": "All tests in tests/mcp-security.test.ts pass when run directly; TypeScript typecheck passes."
+    },
+    {
+      "id": "FS-001",
+      "title": "File edits used direct truncating writes without a final concurrency check",
+      "classification": "confirmed reliability and filesystem safety weakness",
+      "severity": "medium",
+      "status": "fixed",
+      "location": [
+        { "file": "src/tools/fs-tools.ts", "line": 84 },
+        { "file": "src/tools/fs-tools.ts", "line": 677 },
+        { "file": "src/tools/fs-tools.ts", "line": 763 }
+      ],
+      "root_cause": "edit_file and write_file overwrote their target directly after reading it, without detecting a concurrent change; a partial write failure could leave truncated contents.",
+      "impact": "A concurrent editor or process could have its changes overwritten, and an interrupted write could corrupt a workspace file.",
+      "reproduction": "A second process changes the target between DeepCode's read and write, or a write is interrupted after truncation.",
+      "correction": "Both tools now re-resolve the canonical workspace target, compare current text with the expected snapshot, write to an exclusive same-directory temporary file, fsync, re-check, and rename atomically.",
+      "validation": "Direct tools.test.ts run: 16 pass, 1 environment skip; the new test verifies atomic replacement, concurrent-change refusal, and external symlink refusal. Typecheck passes."
+    },
+    {
+      "id": "LLM-001",
+      "title": "Model API error and streaming bodies had no size bounds",
+      "classification": "confirmed resource exhaustion weakness",
+      "severity": "medium",
+      "status": "fixed",
+      "location": [
+        { "file": "src/llm.ts", "line": 181 },
+        { "file": "src/llm.ts", "line": 353 }
+      ],
+      "root_cause": "Non-2xx response bodies were read with Response.text(), and SSE parsing retained a buffer until a newline without a size limit.",
+      "impact": "A misbehaving or compromised configured model endpoint could cause excessive memory use and interrupt the session.",
+      "reproduction": "Return a large error response or a streaming SSE line that never terminates.",
+      "correction": "Error bodies are read up to 64 KiB; stream chunks, SSE lines, and total accumulated output are capped; readers are cancelled on parse failure.",
+      "validation": "Added oversized SSE regression coverage; all 12 tests in llm-agent.test.ts pass directly, and typecheck passes."
+    }
+  ],
+  "scanner_status": {
+    "semgrep": "not_run: executable is not installed; no silent install performed",
+    "codeql": "integrated_in_github_actions: results require workflow execution on GitHub",
+    "gitleaks": "not_run: executable is not installed; repository policy restricts third-party Actions",
+    "npm_audit": "not_completed: offline audit could not access advisory data",
+    "osv_scanner": "not_run: executable is not installed; no silent install performed"
+  },
+  "validation": {
+    "typescript_typecheck": "passed",
+    "production_build": "passed",
+    "cli_version_startup": "passed",
+    "full_test_suite": "blocked: Node test runner subprocess creation failed with spawn EPERM",
+    "targeted_mcp_tests": "blocked: Node test runner subprocess creation failed with spawn EPERM",
+    "cross_platform": "not_completed: only Windows environment available"
+  },
+  "limitations": [
+    "CodeQL, Semgrep, Gitleaks, npm advisory data, and OSV database results have not been run locally.",
+    "Filesystem race resistance under an actively hostile concurrent process was not proven on Windows, Linux, and macOS."
+  ]
+}

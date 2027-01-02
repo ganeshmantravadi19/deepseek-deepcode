@@ -173,6 +173,38 @@ interface Progress {
   committed: boolean;
 }
 
+const MAX_ERROR_BODY_BYTES = 64 * 1024;
+const MAX_SSE_BUFFER_CHARS = 2 * 1024 * 1024;
+const MAX_STREAM_CHARS = 8 * 1024 * 1024;
+
+/** Read only a bounded API error body; remote error pages are not trusted input. */
+async function limitedErrorBody(response: Response): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = MAX_ERROR_BODY_BYTES - bytes;
+      if (value.byteLength > remaining) {
+        if (remaining > 0) chunks.push(value.subarray(0, remaining));
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      bytes += value.byteLength;
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const joined = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+  let offset = 0;
+  for (const chunk of chunks) { joined.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(joined);
+}
+
 async function streamOnce(req: StreamRequest, flags: BodyFlags, fetchImpl: typeof fetch, progress: Progress): Promise<ChatResult> {
   const idleMs = req.idleTimeoutMs ?? 120_000;
   const idle = new AbortController();
@@ -211,7 +243,7 @@ async function streamBody(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
   }
 
   if (!response.ok) {
-    const raw = await response.text().catch(() => '');
+    const raw = await limitedErrorBody(response).catch(() => '');
     const msg = errorMessageFromBody(response.status, raw);
     const retryable = response.status === 429 || response.status >= 500;
     throw new LlmError(`DeepSeek API error ${response.status}: ${msg}`, response.status, retryable);
@@ -223,6 +255,7 @@ async function streamBody(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
   const decoder = new TextDecoder();
   let buffer = '';
   const toolAccs = new Map<number, ToolAcc>();
+  let receivedChars = 0;
   let ended = false;
   let broken = 0;
 
@@ -261,10 +294,14 @@ async function streamBody(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
           ? delta.reasoning
           : '';
     if (rDelta) {
+      receivedChars += rDelta.length;
+      if (receivedChars > MAX_STREAM_CHARS) throw new LlmError('The API reply exceeded the 8 MiB streaming limit.', response.status, false);
       result.reasoning += rDelta;
       req.onDelta?.onReasoningDelta?.(rDelta);
     }
     if (typeof delta.content === 'string' && delta.content) {
+      receivedChars += delta.content.length;
+      if (receivedChars > MAX_STREAM_CHARS) throw new LlmError('The API reply exceeded the 8 MiB streaming limit.', response.status, false);
       result.content += delta.content;
       progress.committed = true;
       req.onDelta?.onContentDelta?.(delta.content);
@@ -283,8 +320,16 @@ async function streamBody(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
             } else if (fn.name.startsWith(acc.name)) acc.name = fn.name;
             else acc.name += fn.name;
           }
-          if (typeof fn.arguments === 'string') acc.args += fn.arguments;
-          else if (fn.arguments && typeof fn.arguments === 'object') acc.args += JSON.stringify(fn.arguments);
+          if (typeof fn.arguments === 'string') {
+            receivedChars += fn.arguments.length;
+            if (receivedChars > MAX_STREAM_CHARS) throw new LlmError('The API reply exceeded the 8 MiB streaming limit.', response.status, false);
+            acc.args += fn.arguments;
+          } else if (fn.arguments && typeof fn.arguments === 'object') {
+            const serialized = JSON.stringify(fn.arguments);
+            receivedChars += serialized.length;
+            if (receivedChars > MAX_STREAM_CHARS) throw new LlmError('The API reply exceeded the 8 MiB streaming limit.', response.status, false);
+            acc.args += serialized;
+          }
         }
         toolAccs.set(idx, acc);
       }
@@ -296,6 +341,7 @@ async function streamBody(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (value.byteLength > MAX_STREAM_CHARS) throw new LlmError('The API sent a streaming chunk larger than 8 MiB.', response.status, false);
       alive();
       buffer += decoder.decode(value, { stream: true });
       let nl: number;
@@ -304,12 +350,14 @@ async function streamBody(req: StreamRequest, flags: BodyFlags, fetchImpl: typeo
         buffer = buffer.slice(nl + 1);
         handleLine(line);
       }
+      if (buffer.length > MAX_SSE_BUFFER_CHARS) throw new LlmError('The API sent an SSE line larger than 2 MiB.', response.status, false);
     }
     buffer += decoder.decode();
     if (buffer.trim()) {
       for (const line of buffer.split('\n')) handleLine(line);
     }
   } catch (err) {
+    await reader.cancel().catch(() => undefined);
     if (isAbortError(err) || err instanceof LlmError) throw err;
     throw new LlmError(`The connection to the DeepSeek API was interrupted (${(err as Error).message ?? 'stream error'}).`, null, true);
   } finally {
