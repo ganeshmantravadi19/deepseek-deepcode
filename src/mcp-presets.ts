@@ -94,8 +94,13 @@ export const PRESETS: Record<string, Preset> = {
         command: 'npx',
         args: ['-y', MOBILE],
         env: { MOBILEMCP_DISABLE_TELEMETRY: '1', ...(sdk ? { ANDROID_HOME: sdk } : {}) },
-        about: 'try apps on an Android emulator or phone, or on an iPhone or its simulator (the simulator needs a Mac). List the devices first; if there is none, tell the user to start an emulator or connect a phone with USB debugging. List the elements on the screen before each tap.',
-        allow: ['mobile_list_available_devices', 'mobile_list_apps', 'mobile_get_screen_size', 'mobile_list_elements_on_screen', 'mobile_take_screenshot', 'mobile_get_orientation'],
+        about: 'try apps on an Android emulator or phone, or on an iPhone or its simulator (the simulator needs a Mac). List the devices first. List the elements on the screen before each tap and after it, and act on a ref; if the list is empty, the screen is still loading, so list again. ' +
+          (sdk ? `If no device is there, start an emulator with run_background: "${path.join(sdk, 'emulator', 'emulator')}" -avd <name> (-list-avds shows the names); it needs about a minute. ` : '') +
+          'Use a real phone only if the user named it, and never type passwords.',
+        // Reading the screen asks, once for each phone with "always allow": it may show messages, contacts or photos, also on an emulator.
+        allow: ['mobile_list_available_devices', 'mobile_get_screen_size', 'mobile_get_orientation'],
+        // Rented phones in a cloud, and many actions under one approval.
+        hide: ['mobile_login_to_cloud_provider', 'mobile_list_remote_devices', 'mobile_allocate_remote_device', 'mobile_release_remote_device', 'mobile_batch_commands'],
       };
     },
   },

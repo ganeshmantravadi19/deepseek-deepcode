@@ -241,7 +241,7 @@ function savePicture(data: string, mime: string): string {
   return file;
 }
 
-/** What "always allow" covers: a call that opens an address counts for that website only, one that names a file never for the calls that do not. */
+/** What "always allow" covers: a call that opens an address counts for that website only, one on a phone for that phone, one that names a file never for the calls that do not. */
 function coverage(toolName: string, args: Record<string, unknown>): string {
   const parts = [toolName];
   if (typeof args?.url === 'string' && args.url.trim()) {
@@ -252,6 +252,7 @@ function coverage(toolName: string, args: Record<string, unknown>): string {
       parts.push(args.url.trim());
     }
   }
+  if (typeof args?.device === 'string' && args.device) parts.push(`on ${args.device}`);
   if (namesFile(args)) parts.push('with a file');
   return parts.join(' ');
 }

@@ -10,7 +10,7 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 - Use real websites and phones: `deepcode mcp add playwright`, `edge`, `chrome` or `phone` sets up the MCP servers of Microsoft, Google and Mobile Next, each with a fixed version and usage statistics switched off. The browser has a window and a profile of its own.
 - MCP servers can start only when a task needs them (`"start": "when-needed"`), so a browser costs nothing until it is used.
-- "Always allow" for a tool that opens an address holds for that website only.
+- "Always allow" for a tool that opens an address holds for that website only, and for a tool that uses a phone, for that phone only. Reading a phone's screen asks first.
 - The website shows browser and phone use, the work modes and the newer commands, and links to the code and guides.
 
 ### Fixed

@@ -82,6 +82,9 @@ test('looking is free, acting asks, and "always allow" holds for one website', a
     assert.equal(ask({ url: 'https://example.org/' }), 'ask');
     assert.equal(ask({ url: 'https://example.com.evil.test/' }), 'ask');
     assert.equal(ask({}), 'ask');
+    const emulator = new Set([open.allowAs!({ device: 'emulator', ref: '1' })]);
+    assert.equal(evaluateApprovalPolicy({ autoApprove: false } as never, open, { device: 'emulator', ref: '2' }, emulator), 'allow');
+    assert.equal(evaluateApprovalPolicy({ autoApprove: false } as never, open, { device: 'my-phone', ref: '2' }, emulator), 'ask');
     const click = new Set([open.allowAs!({ uid: '1' })]);
     assert.equal(evaluateApprovalPolicy({ autoApprove: false } as never, open, { uid: '2' }, click), 'allow');
     assert.equal(evaluateApprovalPolicy({ autoApprove: false } as never, open, { uid: '2', filePath: 'x' }, click), 'ask');
@@ -156,6 +159,9 @@ test('ready-made servers have a fixed version and send no statistics', () => {
     }
   });
   assert.ok(made.some(([n]) => n === 'phone'));
+  const phone = made.find(([n]) => n === 'phone')![1];
+  assert.ok(!phone.allow.some((n) => /elements|screenshot|apps|logs/.test(n)), 'what a phone shows is not read unasked');
+  assert.ok(phone.about.length <= 600, 'longer texts are cut');
   for (const [name, e] of made) {
     assert.ok(e.args.some((a) => /@\d+\.\d+\.\d+$/.test(a)), name);
     if (name === 'edge' || name === 'chrome') for (const flag of ['--no-usage-statistics', '--no-performance-crux', '--fileNavigations=false']) assert.ok(e.args.includes(flag));
