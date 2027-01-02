@@ -28,18 +28,15 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL --retry 3 -o repo.tar.gz "https://github.com/${GITHUB_REPOSITORY}/archive/${COMMIT}.tar.gz"
-          mkdir repo && tar -xzf repo.tar.gz -C repo --strip-components=1
+          tar -xzf repo.tar.gz --strip-components=1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
       - name: Check npm dependencies
-        working-directory: repo
         run: npm audit --audit-level=high
       - uses: github/codeql-action/init@b96794f015dfd88f77b49b1c93e0fa7110f94c63 # v4.38.0
         with:
           languages: javascript-typescript, actions
           queries: security-extended
       - uses: github/codeql-action/analyze@b96794f015dfd88f77b49b1c93e0fa7110f94c63 # v4.38.0
-        with:
-          category: /language:javascript-typescript
 
