@@ -6,15 +6,28 @@ All notable changes to `deepseek-deepcode` are documented here. The format follo
 
 ## [Unreleased]
 
+## [1.5.0] — 2027-01-02
+
+### Added
+
+- Use real websites and phones: `deepcode mcp add playwright`, `edge`, `chrome` or `phone` sets up the MCP servers of Microsoft, Google and Mobile Next, each with a fixed version and usage statistics switched off. The browser has a window and a profile of its own.
+- MCP servers can start only when a task needs them (`"start": "when-needed"`), so a browser costs nothing until it is used.
+- "Always allow" for a tool that opens an address holds for that website only, and for a tool that uses a phone, for that phone only. Reading a phone's screen asks first.
+- The website shows browser and phone use, the work modes and the newer commands, and links to the code and guides.
+
 ### Fixed
 
+- MCP servers that start with `npx` work on Windows.
+- A picture from an MCP server is saved as a file instead of being sent to the model as thousands of characters.
 - Cap MCP stdio and HTTP response buffering at 8 MiB so a server cannot grow DeepCode's memory use without bound.
-- MCP servers can no longer waive approval by labeling a tool read-only; only explicit local configuration can do so.
 - `edit_file` and `write_file` detect concurrent changes and use atomic replacement inside the workspace.
 - Bound model API error and streaming response sizes to prevent unbounded buffering.
 
 ### Security
-
+- An MCP server can no longer let its own tools run without asking by calling them read-only. Only `"confirm": false` in your own settings does that. This also holds in the Python kit.
+- A project's `DEEPCODE.md` can lower the `max_budget_usd` and `max_iterations` of your own `~/.deepcode/DEEPCODE.md`, but no longer raise them or switch them off.
+- Files that usually hold passwords or keys (`.env`, `.npmrc`, private keys and others) are read only after you agree, and searching passes them over. Once one has been read, also by a command or a helper, the web tools ask too, until the session ends. "Always allow" holds for that one file.
+- `security_scan` and `code_review` also hide keys that stand without quotation marks.
 - Add a pinned CodeQL workflow and an npm advisory audit to scheduled and change-triggered GitHub checks.
 
 ## [1.4.0] — 2027-01-02
@@ -158,6 +171,7 @@ First stable release of deepcode as the `deepseek-deepcode` package (command: `d
 - `DEEPCODE.md` instruction format with `AGENTS.md`/`CLAUDE.md`/`GEMINI.md` fallback.
 - Python SDK (`deepseek-deepcode` on PyPI) bundling the same CLI.
 
+[1.5.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.5.0
 [1.4.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.4.0
 [1.3.1]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.3.1
 [1.3.0]: https://github.com/ganeshmantravadi19/deepseek-deepcode/releases/tag/v1.3.0

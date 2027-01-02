@@ -1,12 +1,12 @@
 # DEEPCODE.md — the standard reference for deepcode
 
-This is the standard reference file for working inside the `deepcode` project, and the format deepcode itself loads as project instructions. It is a superset of `CLAUDE.md`, `GEMINI.md` and `AGENTS.md` (see "The DEEPCODE.md instruction format" below) — `CLAUDE.md` in this repo simply imports this file.
+The reference for working inside the `deepcode` project, in the format deepcode itself loads. It is a superset of `CLAUDE.md`, `GEMINI.md` and `AGENTS.md` (see "The DEEPCODE.md instruction format" below) — `CLAUDE.md` in this repo simply imports this file.
 
 ## The DEEPCODE.md instruction format
 
 `DEEPCODE.md` is what deepcode reads from the working directory (`<cwd>/DEEPCODE.md`), plus `~/.deepcode/DEEPCODE.md` as user-level instructions. It is re-read on **every model request**, so edits take effect mid-session without a restart. Beyond plain Markdown it supports:
 
-- **Front matter** (YAML-style, optional) — sets defaults, in the project's file and in the user's (the project's wins); existing env vars and CLI flags always win:
+- **Front matter** (YAML-style, optional) — sets defaults, in the project's file and in the user's (the project's wins, but it can only lower `max_budget_usd` and `max_iterations`); env vars and CLI flags always win:
 
   ```markdown
   ---
@@ -29,27 +29,27 @@ Implementation: `src/prompt.ts` (`parseInstructionFrontMatter`, `readDeepcodeMd`
 
 ## What this is
 
-`deepcode` is a standalone terminal coding agent powered by DeepSeek: a polished interactive CLI (streamed thinking, live Markdown, coloured diffs, approvals), 78 built-in tools (loaded in groups on demand), a plugin system, persistent task memory, and a Python SDK. It has **zero runtime dependencies** — Node 22.18+ runs the `.ts` sources directly via type stripping (no build step) — and needs only `DEEPSEEK_API_KEY` in the environment. This folder is its own git repo. `sdk/python/` packages the same CLI for PyPI as `deepseek-deepcode`; it is generated from `src/` + `plugins/` by a script (see below). `README.md` is the short start page for users; details are in `docs/`.
+`deepcode` is a standalone terminal coding agent powered by DeepSeek: a polished interactive CLI (streamed thinking, live Markdown, coloured diffs, approvals), 78 built-in tools (loaded in groups on demand), a plugin system, persistent task memory, and a Python SDK. It has **zero runtime dependencies** — Node 22.18+ runs the `.ts` sources directly via type stripping (no build step) — and needs only `DEEPSEEK_API_KEY` in the environment. `sdk/python/` packages the same CLI for PyPI as `deepseek-deepcode`; it is generated from `src/` + `plugins/` by a script (see below). `README.md` is the short start page for users; details are in `docs/`.
 
 ## Commands
 
 ```bash
 npm run build                             # tsc -p tsconfig.build.json → dist/*.js (the npm `bin` is dist/cli.js; Node refuses type stripping inside node_modules)
-npm run check; npm pack                   # prepack builds dist/ + runs typecheck + tests, then makes deepseek-deepcode-1.4.0.tgz (files: dist/, plugins/, README, CHANGELOG, DEEPCODE.md, docs/, LICENSE)
-npm install -g ./deepseek-deepcode-1.4.0.tgz   # global install of the npm package (name deepseek-deepcode; command `deepcode`; `npm` name `deepcode` is taken)
+npm run check; npm pack                   # prepack builds dist/ + runs typecheck + tests, then makes deepseek-deepcode-1.5.0.tgz (files: dist/, plugins/, README, CHANGELOG, DEEPCODE.md, docs/, LICENSE)
+npm install -g ./deepseek-deepcode-1.5.0.tgz   # global install of the npm package (name deepseek-deepcode; command `deepcode`; `npm` name `deepcode` is taken)
 .\install.ps1  /  ./install.sh               # pack + global install + verify helper scripts
 node src/cli.ts                           # interactive TUI (requires a TTY)
 node src/cli.ts "fix the tests"           # interactive, first prompt sent immediately
 node src/cli.ts -p "prompt"               # one-shot: print final reply, exit
 node src/cli.ts -p --json "prompt"        # one-shot JSON result (used by SDK and e2e test)
-node src/cli.ts plugins list              # install <name|file> [--project] | remove <name> | enable <name> | disable <name> | trust | untrust
+node src/cli.ts plugins list              # install <name|file> [--project] | remove | enable | disable <name> | trust | untrust; also: mcp list | add | remove <name>
 npm test                                  # node --test "tests/*.test.ts" (no network)
 npm run typecheck                         # tsc --noEmit (devDeps only: typescript, @types/node)
 node --test tests/e2e.test.ts             # one test file; add --test-name-pattern "<regex>"
 node scripts/check-version.mjs            # fails unless every file that states the version agrees
 node scripts/demo.ts --plain              # static render of the UI components (layout check)
 cd sdk/python && python scripts/sync_node.py && PYTHONPATH=src python -m unittest discover -s tests
-cd sdk/python && python -m pip wheel . --no-deps -w dist   # builds dist/deepseek_deepcode-1.4.0-py3-none-any.whl
+cd sdk/python && python -m pip wheel . --no-deps -w dist   # builds dist/deepseek_deepcode-1.5.0-py3-none-any.whl
 ```
 
 Env vars and flags: `docs/usage.md` lists them all. Used most here: `DEEPSEEK_API_KEY` (required, except for a model on this computer), `DEEPCODE_MODEL`, `DEEPCODE_THINKING` (`enabled`|`disabled`|`check`), `DEEPCODE_MAX_ITERATIONS` (30), `DEEPCODE_CONTEXT_TOKENS` (64000), `DEEPCODE_TOOLSETS` (default `core,plugins`), `DEEPCODE_API_URL`, `DEEPCODE_HOME`, `DEEPCODE_AUTO_APPROVE`, `DEEPCODE_HANDOVER` (`0` = never offer), `DEEPCODE_HANDOVER_URL`, `DEEPCODE_MAX_BUDGET_USD`.
@@ -80,7 +80,7 @@ Env vars and flags: `docs/usage.md` lists them all. Used most here: `DEEPSEEK_AP
 - **Domain tools (`src/tools/`)** — one file per domain; reference guides are local text, live tools call public APIs without a key, and only `cloud_cli`, `kubectl_cli`, `train_check` and `run_command` start local programs. Shared helpers are in `net.ts`: use `publicFetch` for every model-supplied address that runs without approval; it refuses private addresses at each redirect. `math.ts` evaluates exactly with its own parser (no `eval`), and `review.ts` redacts secret values.
 - **Documents & data (`src/office/`, `tools/documents.ts`, `tools/eda.ts`)** — no npm dependencies. All writers start from `blocks.ts` (Markdown → blocks). `pdf-read.ts` scans for objects and ignores the xref; `pdf-write.ts` only knows Windows-1252 and throws on other characters, and `document_write` then prints through the installed browser (`system.ts`, also OCR). `edit.ts` rewrites only touched text or cells, copies every other zip part byte for byte and refuses what it cannot do safely (signed files, table headers, multi-cell formulas, merged cells). After an Excel edit all saved formula results are dropped and recalculated on opening. Readers must report what they leave out in `notes`, never drop it silently. `data_explore` computes every figure in code; quantiles are linear and skew is bias-corrected, as in pandas. `tests/fixtures/` were made by real Word, Excel and PyMuPDF (password `secret`).
 - **Plugins (`plugins.ts`, `plugins/*.plugin.mjs`, `tools/registry.ts`)** — discovered in `~/.deepcode/plugins/` (user) then `<cwd>/.deepcode/plugins/` (project, overrides by plugin name); files `*.plugin.{mjs,js,ts}` (default export `{name, description?, tools, skills?}`; **project plugins are listed but not imported until `plugins trust`**, which stores a hash of the folder in `~/.deepcode/trusted-plugins.json`, and their tools always confirm) or `*.plugin.json` (`{name, tools:[{name, description, parameters, command:[...], confirm?, timeout_ms?}], skills?}` where `{{arg}}` placeholders are substituted into argv and run with `execFile`, no shell). Plugin tools default `confirm: true`; names must match `^[a-z][a-z0-9_]{1,48}$`; colliding names reject the whole plugin with a load error (other plugins still load). **Disabled plugins** (listed in `<cwd>/.deepcode/plugins.json` → `{"disabled":[...]}`) are skipped *before import*, so their code does not run and their tools/skills are not registered. Bundled plugins live in `plugins/`: *graphics* (`svg_chart`, `ascii_chart`, skill `chart-craft`) and *gpu* (`gpu_status`, `gpu_fit`, skill `gpu-tuning`); *rag* (`hyde_search`, `dspy_scaffold`, skill `dspy-rag`) is optional: `plugins install rag`.
-- **Approvals (`policy.ts`), MCP (`mcp.ts`), spans (`telemetry.ts`), host callbacks (`rpc.ts`)** — every approval goes through `evaluateApprovalPolicy`, also `putBack`. A project's `mcp.json` starts only with `--trust-mcp`; plugin trust does not cover it. MCP stdio frames and HTTP bodies are capped at 8 MiB (`tests/mcp-security.test.ts`). Every turn end in `runOwnTurn` goes through `finish()`, closing its span.
+- **Approvals (`policy.ts`), MCP (`mcp.ts`), spans (`telemetry.ts`), host callbacks (`rpc.ts`)** — every approval goes through `evaluateApprovalPolicy`, also `putBack`. A project's `mcp.json` starts only with `--trust-mcp`; plugin trust does not cover it. `mcp-presets.ts`: fixed versions. MCP stdio frames and HTTP bodies are capped at 8 MiB (`tests/mcp-security.test.ts`). Every turn end in `runOwnTurn` goes through `finish()`, closing its span.
 - **Python SDK (`sdk/python/`)** — `backend="auto"` uses the CLI when a suitable Node is there, else `engine.py`, a small engine of its own (core tools only). `DeepCode(cwd=...).run(prompt, auto_approve=...)` starts `node <bundled>/node/src/cli.ts -p --json`, with the prompt on standard input, and parses the one JSON object. `src/deepseek_deepcode/node/` is a **generated snapshot** of `src/`, `plugins/`, `package.json` and `README.md`: after changing any of those, run `python scripts/sync_node.py` before building the wheel or running the SDK tests.
 - **Headless / `--json` output** (`App.runTurnHeadless` in `app.ts`): `{status, error?, finish_reason?, warnings?, text, tools:[{name, arguments, ok, display, result}], edits, turns, usage:{prompt_tokens, completion_tokens, reasoning_tokens, cache_hit_tokens, cache_miss_tokens}, cost_usd, model}`. `status`: `done`, `incomplete`, `limit`, `budget_exceeded`, `cancelled`, `error`; only `done` exits 0. `--stream-json` prints one event per line instead. Without `--auto-approve`, confirm tools are refused (the model is told the user rejected them); `DEEPCODE_API_URL` lets the e2e test point at a local mock server.
 

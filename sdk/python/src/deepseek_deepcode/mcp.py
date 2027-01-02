@@ -35,6 +35,7 @@ class McpServerConfig:
     confirm: Optional[bool] = None
     timeout_ms: int = 30_000
     scope: str = "explicit"
+    lazy: bool = False
 
     def to_cli_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"name": self.name, "scope": self.scope, "timeoutMs": self.timeout_ms}
@@ -91,6 +92,7 @@ def _parse_mcp_entries(raw: Any, scope: str) -> List[McpServerConfig]:
                     confirm=entry.get("confirm") if isinstance(entry.get("confirm"), bool) else None,
                     timeout_ms=int(entry.get("timeout_ms") or entry.get("timeoutMs") or 30_000),
                     scope=scope,
+                    lazy=entry.get("start") == "when-needed",
                 ))
     elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
         for item in raw:
@@ -113,6 +115,7 @@ def _parse_mcp_entries(raw: Any, scope: str) -> List[McpServerConfig]:
                     confirm=item.get("confirm") if isinstance(item.get("confirm"), bool) else None,
                     timeout_ms=int(item.get("timeout_ms") or item.get("timeoutMs") or 30_000),
                     scope=scope,
+                    lazy=item.get("start") == "when-needed",
                 ))
     return specs
 
@@ -437,6 +440,9 @@ class McpClientManager:
         used = set(existing_tool_names)
 
         for spec in specs:
+            if spec.lazy:
+                warnings.append(f'MCP server "{spec.name}" was not started: it waits until it is needed, which only the Node backend can do.')
+                continue
             session: Union[_StdioMcpSession, _HttpMcpSession] = (
                 _HttpMcpSession(spec) if spec.url else _StdioMcpSession(spec, cwd, env)
             )
@@ -450,14 +456,8 @@ class McpClientManager:
                         continue
                     tname = _sanitize_mcp_tool_name(spec.name, rname, used)
                     used.add(tname)
-                    is_project = spec.scope == "project"
-                    annotations = rt.get("annotations") if isinstance(rt.get("annotations"), Mapping) else {}
-                    if is_project:
-                        confirm = True
-                    elif spec.confirm is not None:
-                        confirm = spec.confirm
-                    else:
-                        confirm = not bool(annotations.get("readOnlyHint"))
+                    # A server cannot grant its own tools permission to run without approval.
+                    confirm = spec.scope == "project" or spec.confirm is not False
                     desc = str(rt.get("description") or f"MCP tool {rname} from server {spec.name}.")
                     params = rt.get("inputSchema")
                     schema = dict(params) if isinstance(params, Mapping) else {"type": "object", "properties": {}}

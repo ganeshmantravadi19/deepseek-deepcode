@@ -8,6 +8,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { isInside } from '../proc.ts';
 import { summarizeDiff, type DiffSummary } from '../diff.ts';
+import { isSecretFile } from '../secrets.ts';
 import { ToolError, type ToolDef, type ToolPreview, type ToolResult, type ToolRuntime } from './types.ts';
 import { decode1252 } from '../cp1252.ts';
 
@@ -478,6 +479,7 @@ export const searchFilesTool: ToolDef<SearchArgs> = {
     let truncated = false;
     let large = 0;
     let binary = 0;
+    let secret = 0;
     let slow = '';
     // Some expressions take forever on some lines, so matching runs with a time limit.
     let budget = 10_000;
@@ -488,6 +490,10 @@ export const searchFilesTool: ToolDef<SearchArgs> = {
     const visitFile = (e: WalkEntry): boolean => {
       if (e.isDir) return true;
       if (args.glob && !matchGlob(args.glob, e.rel)) return true;
+      if (!single && isSecretFile(e.abs)) {
+        secret++;
+        return true;
+      }
       if (e.size > MAX_BYTES && !single) {
         large++;
         return true;
@@ -558,6 +564,7 @@ export const searchFilesTool: ToolDef<SearchArgs> = {
     const left = [
       large ? `${large} file(s) over 2 MB (search one by giving it as "path")` : '',
       binary ? `${binary} binary file(s)` : '',
+      secret ? `${secret} file(s) that may hold passwords or keys (giving one as "path" asks the user)` : '',
       skipped.size ? `folders ${[...skipped].sort().join(', ')}` : '',
       complete ? '' : 'everything after the first 20,000 entries; search a subfolder',
     ].filter(Boolean);

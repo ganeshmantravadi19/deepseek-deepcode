@@ -153,6 +153,8 @@
   .alt-install code { color: var(--ink); background: var(--ink-08); padding: 2px 6px; }
 
   .facts { margin: 34px 0 0; padding: 0; max-width: 46ch; border-top: 1px solid var(--ink-16); }
+  .facts-wide { max-width: none; margin-top: 18px; }
+  .facts-wide dt { font-family: "JetBrains Mono", ui-monospace, monospace; color: var(--ink); }
   .facts div { display: grid; grid-template-columns: 7.2em 1fr; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--ink-08); }
   .facts dt { font-size: 0.86rem; font-weight: 600; color: var(--muted); }
   .facts dd { margin: 0; font-size: 0.94rem; line-height: 1.5; }
@@ -359,6 +361,7 @@
   /* footer */
   .foot { border-top: 1px solid var(--ink-16); padding-top: 22px; padding-bottom: 40px; display: flex; flex-wrap: wrap; gap: 10px 28px; justify-content: space-between; align-items: baseline; font-size: 0.88rem; color: var(--muted); }
   .foot .brand { font-size: 1.02rem; }
+  .foot .meta a { color: inherit; }
   .foot .meta { display: flex; flex-wrap: wrap; gap: 6px 22px; }
 
   /* ---------- responsive ---------- */
@@ -402,10 +405,12 @@
   <div class="rail-mark" id="railMark"></div>
   <ol class="rail-list" id="railList">
     <li data-top="0" style="top:8%"><span class="tick"></span><span class="lab">0 m</span></li>
-    <li data-top="20" style="top:24%"><span class="tick"></span><span class="lab">20 m</span></li>
-    <li data-top="45" style="top:40%"><span class="tick"></span><span class="lab">45 m</span></li>
-    <li data-top="95" style="top:72%"><span class="tick"></span><span class="lab">95 m</span></li>
-    <li data-top="120" style="top:88%"><span class="tick"></span><span class="lab">120 m</span></li>
+    <li data-top="20" style="top:22%"><span class="tick"></span><span class="lab">20 m</span></li>
+    <li data-top="45" style="top:36%"><span class="tick"></span><span class="lab">45 m</span></li>
+    <li data-top="70" style="top:50%"><span class="tick"></span><span class="lab">70 m</span></li>
+    <li data-top="95" style="top:64%"><span class="tick"></span><span class="lab">95 m</span></li>
+    <li data-top="120" style="top:78%"><span class="tick"></span><span class="lab">120 m</span></li>
+    <li data-top="145" style="top:92%"><span class="tick"></span><span class="lab">145 m</span></li>
   </ol>
 </nav>
 
@@ -417,8 +422,10 @@
       <nav class="nav" aria-label="Sections">
         <a href="#approval">approval</a>
         <a href="#memory">memory</a>
+        <a href="#browser">browser</a>
         <a href="#tools">tools</a>
         <a href="#install">install</a>
+        <a href="https://github.com/ganeshmantravadi19/deepseek-deepcode" rel="noopener">GitHub</a>
       </nav>
     </header>
 
@@ -450,7 +457,7 @@
 
             <dl class="facts">
               <div><dt>Runtime</dt><dd>Node 22.18 or newer. No npm dependencies to install.</dd></div>
-              <div><dt>Approval</dt><dd>Writes and shell commands wait for a keypress. Reading never asks.</dd></div>
+              <div><dt>Approval</dt><dd>Writes and shell commands wait for a keypress. Reading does not, except files that hold passwords or keys.</dd></div>
               <div><dt>Memory</dt><dd>Goal, tasks, requests and uncommitted work are injected into every request.</dd></div>
             </dl>
           </div>
@@ -517,7 +524,7 @@
         <p class="band-k"><span>20 m</span><span class="rule" aria-hidden="true"></span></p>
         <div class="band-side">
           <h2 id="h-approval">Nothing changes without a keypress.</h2>
-          <p class="body">Reading is free: listing, searching, fetching pages and running read-only tools never interrupt you. Writing and running are not.</p>
+          <p class="body">Reading is free: listing, searching, fetching pages and running read-only tools do not interrupt you. Writing and running do, and so does opening a file that usually holds passwords or keys, such as <code>.env</code>.</p>
           <p class="body">An edit shows its exact diff before anything touches disk. A shell command sits in its own box, with the whole command visible. One key settles it, and <code>a</code> stops the asking for that tool for the rest of the session.</p>
         </div>
         <div class="band-art">
@@ -567,6 +574,31 @@
         </div>
       </section>
 
+      <!-- 70 m -->
+      <section class="band" id="browser" aria-labelledby="h-browser" data-depth="70">
+        <p class="band-k"><span>70 m</span><span class="rule" aria-hidden="true"></span></p>
+        <div class="band-side">
+          <h2 id="h-browser">It can use a browser. And a phone.</h2>
+          <p class="body">One command connects deepcode to Edge, Chrome, or an Android or iPhone app. It gets each page as a list of its buttons, links and fields, picks the one it needs, and looks again.</p>
+          <p class="body">The browser opens in a window you can watch, with a profile of its own, so your sign-ins stay out of reach. Opening an address on a new website needs your yes, and so do clicking and typing until you allow them. Looking at the page does not.</p>
+        </div>
+        <div class="band-art">
+          <div class="sheet">
+            <div class="cmd" role="group" aria-label="Browser setup command">
+              <code><span class="prompt" aria-hidden="true">$</span>deepcode mcp add playwright</code>
+              <button class="copy" type="button" data-copy="deepcode mcp add playwright">Copy</button>
+            </div>
+            <dl class="facts facts-wide">
+              <div><dt>playwright</dt><dd>Use websites step by step, in Edge or Chrome.</dd></div>
+              <div><dt>edge</dt><dd>Use websites in Edge, and see why a page is slow or broken.</dd></div>
+              <div><dt>chrome</dt><dd>The same, in Chrome.</dd></div>
+              <div><dt>phone</dt><dd>Try an app on an Android emulator or phone, or on an iPhone. Reading its screen asks first. The iPhone simulator needs a Mac.</dd></div>
+            </dl>
+            <p class="fine">Each one starts only when a task needs it. They are open-source MCP servers by Microsoft, Google and Mobile Next, downloaded from npm at the first start. Any other MCP server can be added too.</p>
+          </div>
+        </div>
+      </section>
+
       <!-- 95 m -->
       <section class="band" id="tools" aria-labelledby="h-tools" data-depth="95">
         <p class="band-k"><span>95 m</span><span class="rule" aria-hidden="true"></span></p>
@@ -604,8 +636,31 @@
       </section>
 
       <!-- 120 m -->
-      <section class="band" id="install" aria-labelledby="h-install" data-depth="120">
+      <section class="band" id="work" aria-labelledby="h-work" data-depth="120">
         <p class="band-k"><span>120 m</span><span class="rule" aria-hidden="true"></span></p>
+        <div class="band-side">
+          <h2 id="h-work">You stay in charge while it works.</h2>
+          <p class="body">Press <code>Shift+Tab</code> to change how it works: ask about everything, let file edits through, or only make a plan and change nothing.</p>
+          <p class="body">You can keep typing during a long task. Enter puts your message in line, and it is sent when the current one is finished.</p>
+        </div>
+        <div class="band-art">
+          <div class="sheet">
+            <dl class="facts facts-wide">
+              <div><dt>/plan</dt><dd>Look first and write a plan, without changing a file.</dd></div>
+              <div><dt>/undo</dt><dd>Take back the changes of the last request.</dd></div>
+              <div><dt>/btw</dt><dd>Ask something on the side, even in the middle of a task.</dd></div>
+              <div><dt>/compact</dt><dd>Sum up a long conversation to make room.</dd></div>
+              <div><dt>/bg</dt><dd>Start a long command in the background and carry on.</dd></div>
+              <div><dt>/hooks</dt><dd>See your own checks that run before or after each tool.</dd></div>
+            </dl>
+            <p class="fine">Type <code>/</code> for every command, <code>@</code> for a file.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 145 m -->
+      <section class="band" id="install" aria-labelledby="h-install" data-depth="145">
+        <p class="band-k"><span>145 m</span><span class="rule" aria-hidden="true"></span></p>
         <div class="band-side">
           <h2 id="h-install">One command, then a key.</h2>
           <p class="body">The npm package is <code>deepseek-deepcode</code>; the command it installs is <code>deepcode</code>. The Python SDK carries the same name and bundles the same CLI.</p>
@@ -647,6 +702,7 @@
             <div><code>/task</code> <span>shows what the agent is tracking</span></div>
             <div><code>/diff</code> <span>shows every change made this session</span></div>
             <div><code>/cost</code> <span>breaks down tokens and estimate</span></div>
+            <div><code>/mcp</code> <span>lists, adds or removes browser, phone and other servers</span></div>
             <div><code>/plugins</code> <span>lists, enables or disables plugins</span></div>
             <div><code>/thinking</code> <span>switches the thinking trace between collapse, keep and quiet</span></div>
           </div>
@@ -658,6 +714,9 @@
       <a class="brand" href="#top"><span class="gem" aria-hidden="true">◆</span> deepcode</a>
       <div class="meta">
         <span>A terminal coding agent for DeepSeek.</span>
+        <a href="https://github.com/ganeshmantravadi19/deepseek-deepcode" rel="noopener">Code on GitHub</a>
+        <a href="https://github.com/ganeshmantravadi19/deepseek-deepcode/tree/main/docs" rel="noopener">Guides</a>
+        <a href="https://github.com/ganeshmantravadi19/deepseek-deepcode/blob/main/CHANGELOG.md" rel="noopener">What is new</a>
         <span>MIT licence.</span>
         <span>Zero runtime dependencies.</span>
       </div>

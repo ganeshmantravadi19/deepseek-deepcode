@@ -312,6 +312,7 @@ export function reviewFile(
         const nameOnly = SECRET_KEY.exec(line)?.[1] ?? snippet.replace(/['"][^'"]*['"]/g, '…');
         snippet = snippet.replace(/(['"])([^'"]{6,})(\1)/g, (m, q1, val) => (val.length >= 8 && !looksPlaceholder(val) ? `${q1}<redacted ${val.length} chars>${q1}` : m));
         void nameOnly;
+        if (rule.re) snippet = snippet.replace(new RegExp(rule.re.source, rule.re.flags.includes('g') ? rule.re.flags : `${rule.re.flags}g`), (m) => `<redacted ${m.length} chars>`);
       }
       findings.push({ file: rel, line: i + 1, rule: rule.id, severity: rule.severity, category: rule.category, message: rule.message, fix: rule.fix, snippet });
     }

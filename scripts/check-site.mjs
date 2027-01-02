@@ -212,7 +212,7 @@ if (bandK.length) fail(`depth rail: band label differs from data-depth: ${bandK.
 
 const allowedHosts = new Set(['fonts.googleapis.com', 'fonts.gstatic.com']);
 const remote = [];
-for (const m of index.matchAll(/<(?:link|script|img|iframe|source|audio|video)\b[^>]*?\b(?:href|src)\s*=\s*["'](https?:\/\/[^"']+)["']/g)) remote.push(m[1]);
+for (const m of index.replace(/<link rel="canonical"[^>]*>/g, '').matchAll(/<(?:link|script|img|iframe|source|audio|video)\b[^>]*?\b(?:href|src)\s*=\s*["'](https?:\/\/[^"']+)["']/g)) remote.push(m[1]);
 for (const m of index.matchAll(/url\(\s*['"]?(https?:\/\/[^)'"]+)/g)) remote.push(m[1]);
 const stray = remote.filter((u) => { try { return !allowedHosts.has(new URL(u).hostname); } catch { return true; } });
 if (stray.length) fail(`remote assets: only Google Fonts is allowed, found: ${[...new Set(stray)].join(', ')}`);

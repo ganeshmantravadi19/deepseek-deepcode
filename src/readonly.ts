@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { childEnv, findProgram } from './proc.ts';
+import { isSecretFile } from './secrets.ts';
 import { resolveInside } from './tools/fs-tools.ts';
 
 interface Word {
@@ -85,7 +86,7 @@ export function onlyLooks(command: string, cwd: string, platform: NodeJS.Platfor
     try {
       const at = path.resolve(dir, /[*?[]/.test(w.text) ? path.dirname(w.text) : w.text || '.');
       resolveInside(cwd, at);
-      return true;
+      return !isSecretFile(at);
     } catch {
       return false;
     }

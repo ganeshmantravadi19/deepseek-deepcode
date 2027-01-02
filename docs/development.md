@@ -52,6 +52,7 @@ src/
   prompt.ts       system prompt + DEEPCODE.md loader (front matter, @imports, placeholders, AGENTS/CLAUDE/GEMINI fallback)
   policy.ts       which tool calls need approval        readonly.ts  commands that only look and run without asking
   mcp.ts          MCP servers over standard input or HTTP
+  mcp-presets.ts  ready-made browser and phone servers (`deepcode mcp add`), each with a fixed version
   rpc.ts          --rpc-stdio: tools and approvals from the calling program
   telemetry.ts    OpenTelemetry spans to a file or an address
   small.ts        small-model mode for models on this computer

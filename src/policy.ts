@@ -166,7 +166,7 @@ export function evaluateApprovalPolicy(
   sessionAllow?: ReadonlySet<string>,
 ): 'allow' | 'ask' {
   if (!def.confirm) return 'allow';
-  if (sessionAllow?.has(def.name)) return 'allow';
+  if (sessionAllow?.has(def.allowAs?.(args) ?? def.name)) return 'allow';
 
   if (def.kind === 'write') {
     if (policy.approveEdits === true) return 'allow';

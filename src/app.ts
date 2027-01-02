@@ -27,6 +27,7 @@ import { addUsage, costOf, emptyUsage, fmtCost, fmtTokens, totalTokens } from '.
 import { ToolError, type ToolResult } from './tools/types.ts';
 import { ARTIFACTS } from './tools/web-app.ts';
 import { describePlugin, loadPlugins, pluginAliases, readDisabled, setPluginEnabled, trustProjectPlugins, writeDisabled, type LoadedPlugin } from './plugins.ts';
+import { mcpCommand } from './mcp-presets.ts';
 import type { McpManager, McpServerSpec } from './mcp.ts';
 import type { RpcBridge } from './rpc.ts';
 
@@ -210,7 +211,7 @@ export class App {
       const names = this.plugins.map((p) => p.name);
       return [...names.map((n) => `/plugins enable ${n}`), ...names.map((n) => `/plugins disable ${n}`), '/plugins trust', '/plugins reload'].filter((c) => c.startsWith(text) && c !== text);
     }
-    if (text.startsWith('/mcp ')) return ['/mcp reload', '/mcp trust'].filter((c) => c.startsWith(text) && c !== text);
+    if (text.startsWith('/mcp ')) return ['/mcp add ', '/mcp reload', '/mcp trust'].filter((c) => c.startsWith(text) && c !== text);
     if (text.startsWith('/task ')) {
       return ['/task add ', '/task start ', '/task done ', '/task block ', '/task goal ', '/task clear'].map((c) => c.trimEnd()).filter((c) => c.startsWith(text.replace(/\s+$/, '') ) || text.startsWith(c + ' '));
     }
@@ -941,7 +942,7 @@ export class App {
       }
       if (key === 'y') return { type: 'yes' };
       if (key === 'a') {
-        term.lines(['  ' + t.green('✓ ') + t.dim(`always allowing ${req.def.name} for the rest of this session`)]);
+        term.lines(['  ' + t.green('✓ ') + t.dim(`always allowing ${visibleText(req.def.allowAs?.(req.args) ?? req.def.name)} for the rest of this session`)]);
         return { type: 'always' };
       }
       return { type: 'no' };
@@ -1700,8 +1701,18 @@ export class App {
       term.lines(['  ' + t.dim('MCP servers are switched off (--no-mcp or DEEPCODE_NO_MCP=1).')]);
       return;
     }
+    const [verb, ...names] = action.split(/\s+/);
+    if (verb === 'add' || verb === 'remove') {
+      try {
+        term.lines(mcpCommand([verb, ...names]).map((l) => '  ' + t.dim(visibleText(l))));
+      } catch (e) {
+        term.lines(['  ' + t.red(visibleText((e as Error).message))]);
+        return;
+      }
+      action = 'reload';
+    }
     if (!['', 'list', 'reload', 'trust'].includes(action)) {
-      term.lines(['  ' + t.dim('Usage: /mcp [list] · /mcp reload · /mcp trust')]);
+      term.lines(['  ' + t.dim('Usage: /mcp [list] · /mcp add <name> · /mcp remove <name> · /mcp reload · /mcp trust')]);
       return;
     }
     const now = JSON.stringify(mcp.untrusted());
@@ -1725,7 +1736,7 @@ export class App {
   }
 
   private showMcp(): void {
-    const { connected, errors } = this.mcp!.result!;
+    const { connected, errors, waiting: lazy } = this.mcp!.result!;
     const waiting = this.mcp!.untrusted();
     const on = new Set(connected.map((c) => c.name));
     const off = JSON.stringify(waiting) === this.mcpTrusted ? waiting.filter((s) => !on.has(s.name) && !errors.some((e) => e.server === s.name)) : waiting;
@@ -1734,9 +1745,10 @@ export class App {
     const indent = (text: string, style: (s: string) => string): string[] => wrapAnsi(style(text), this.width - 4).map((l) => '      ' + l);
     const lines = ['  ' + t.accentBold(`MCP servers (${connected.length} connected)`)];
     for (const c of connected) lines.push('  ' + t.green('● ') + t.bright(visibleText(c.name)) + t.dim(` · ${c.tools.length} tool${c.tools.length === 1 ? '' : 's'}`), ...(c.tools.length ? indent(c.tools.join(', '), t.dim) : []));
+    for (const n of lazy) lines.push('  ' + t.dim('○ ') + t.bright(visibleText(n)) + t.dim(' · starts when a task needs it'));
     for (const e of errors) lines.push('  ' + t.red('✗ ') + t.bright(visibleText(e.server)) + t.red(' · not connected'), ...indent(visibleText(e.message), t.dim));
     for (const s of off) lines.push('  ' + t.yellow('○ ') + t.bright(visibleText(s.name)) + t.yellow(' · from this project, not started'), ...indent(`would ${s.url ? 'connect to' : 'run'}: ${runs(s)}`, t.dim), ...(Object.keys(s.env ?? {}).length ? indent(`with settings: ${visibleText(Object.keys(s.env!).join(', '))}`, t.dim) : []));
-    if (lines.length === 1) lines.push('  ' + t.dim('None yet. List them in ~/.deepcode/mcp.json, then type /mcp reload:'), '  ' + t.dim('{"mcpServers": {"name": {"command": "...", "args": []}}}   or "url" in place of "command"'));
+    if (lines.length === 1) lines.push('  ' + t.dim('None yet. For a browser or phone: /mcp add playwright (or edge, chrome, phone). List others in ~/.deepcode/mcp.json, then type /mcp reload:'), '  ' + t.dim('{"mcpServers": {"name": {"command": "...", "args": []}}}   or "url" in place of "command"'));
     else lines.push('  ' + t.faint(`/mcp reload reads the files again${off.length ? ' · /mcp trust starts the servers of this project, for this session' : ''}`));
     this.term.lines(lines);
   }

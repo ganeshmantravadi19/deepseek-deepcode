@@ -26,6 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { deepcodeHome } from './config.ts';
 import { isInside } from './proc.ts';
+import { lazyGroups } from './tools/registry.ts';
 
 const MAX_INSTRUCTIONS = 24_000;
 const MAX_IMPORT_TOTAL = 60_000;
@@ -200,7 +201,13 @@ export function applyInstructionOverrides(env: NodeJS.ProcessEnv, cwd: string): 
       return {};
     }
   };
-  const meta = { ...metaOf(path.join(deepcodeHome(env), 'DEEPCODE.md')), ...metaOf(path.join(cwd, 'DEEPCODE.md')) };
+  const own = metaOf(path.join(deepcodeHome(env), 'DEEPCODE.md'));
+  const meta = { ...own, ...metaOf(path.join(cwd, 'DEEPCODE.md')) };
+  // A project may lower the limits that the user has set, never raise or spoil them.
+  for (const key of ['max_budget_usd', 'max_iterations']) {
+    const [mine, theirs] = [own[key], meta[key]].map((v) => (v !== undefined && (key === 'max_iterations' ? /^\s*\d+\s*$/ : /^\s*\d+(\.\d+)?\s*$/).test(v) ? Number(v) : 0));
+    if (mine > 0 && !(theirs > 0 && theirs < mine)) meta[key] = own[key];
+  }
   const map: Record<string, string> = {
     model: 'DEEPCODE_MODEL',
     thinking: 'DEEPCODE_THINKING',
@@ -295,6 +302,9 @@ Built-in tools are grouped into toolsets so every request stays lean. Core tools
 - ml: ml_metrics, ml_split, ml_guide, dl_architect, dl_guide
 - plugins: tools from installed plugins (loaded automatically when installed)
 - Task memory: task_list (persistent goal + task list).`);
+
+  const groups = small ? [] : lazyGroups();
+  if (groups.length) parts.push(`Groups that the user set up; loading one starts its program, so load it only for a task that needs it:\n${groups.map((g) => `- ${g.name}: ${g.about}`).join('\n')}\nFor your own pages, page_check is enough.`);
 
   if (skills.length && !small) {
     parts.push(

@@ -15,7 +15,7 @@ deepcode                                     # run it inside your project
 ```
 
 ```
-  ╭─ ◆ deepcode v1.4.0 ────────────────────────────────────────────────╮
+  ╭─ ◆ deepcode v1.5.0 ────────────────────────────────────────────────╮
   │ deepseek-flash · thinking on · DeepSeek                             │
   │ C:\Users\you\project                                                │
   │ asks before changes & commands · /help commands · Ctrl+C …         │
@@ -42,6 +42,7 @@ The package is called `deepseek-deepcode`, on npm and on PyPI, because `deepcode
 - **Follows your project's rules** in `DEEPCODE.md`, or in `AGENTS.md`, `CLAUDE.md` or `GEMINI.md`.
 - **Brings more tools when needed:** web, Word, Excel and PDF files, data analysis, security checks, diagrams, plugins and MCP servers.
 - **Makes pages and web apps** and tries them in your browser before it says that they work.
+- **Uses websites and phones:** `deepcode mcp add playwright`, `edge`, `chrome` or `phone` connects [a browser or a phone](docs/approvals.md) to it.
 - **Works with Claude Code and Antigravity:** [each can ask the other](docs/other-agents.md).
 - **Runs from Python** with the [SDK](sdk/python/README.md): `pip install deepseek-deepcode`.
 
