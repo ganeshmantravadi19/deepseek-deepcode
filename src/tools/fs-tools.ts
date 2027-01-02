@@ -88,9 +88,17 @@ export function atomicWriteInside(cwd: string, input: string, content: string, e
     try {
       const target = fs.realpathSync(abs);
       if (!isInside(root, target)) throw new ToolError(`Path "${input}" moved outside the working directory before it could be written.`);
-      const stat = fs.statSync(target);
-      if (!stat.isFile()) throw new ToolError(`Path "${input}" is not a regular file.`);
-      const decoded = decodeFile(fs.readFileSync(target));
+      // Open once and check the same handle, so the bytes compared are the file we are about to replace.
+      const fd = fs.openSync(target, 'r');
+      let stat: fs.Stats, buf: Buffer;
+      try {
+        stat = fs.fstatSync(fd);
+        if (!stat.isFile()) throw new ToolError(`Path "${input}" is not a regular file.`);
+        buf = fs.readFileSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const decoded = decodeFile(buf);
       if (!decoded || decoded.text !== expectedBefore) throw new ToolError(`File "${input}" changed after it was read; nothing was written. Read it again and retry.`);
       return { target, mode: stat.mode & 0o777, exists: true };
     } catch (error) {

@@ -76,9 +76,8 @@ for (const file of fs.readdirSync(pluginDir).filter((f) => /\.plugin\.(mjs|js|ts
 }
 
 /* ---------------- helpers ---------------- */
-const decode = (s) => s
-  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-  .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ');
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' };
+const decode = (s) => s.replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, name) => ENTITIES[name]);
 
 const ONES = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
 const TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
@@ -153,7 +152,7 @@ const cmds = [...index.matchAll(/<div class="cmd"[^>]*>\s*<code>([\s\S]*?)<\/cod
 const badCopy = [];
 for (const m of cmds) {
   copyCount++;
-  const shown = decode(m[1].replace(/<span class="prompt"[^>]*>[\s\S]*?<\/span>/, '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+  const shown = decode(m[1].replace(/^<span class="prompt"[^>]*>[^<]*<\/span>/, '')).replace(/\s+/g, ' ').trim();
   const copied = decode(m[2] ?? m[3] ?? '').trim();
   if (shown !== copied) badCopy.push(`shows "${shown}" but copies "${copied}"`);
 }
